@@ -82,7 +82,31 @@ function sigPad(canvas, existing) {
   const pt = e => { const b = canvas.getBoundingClientRect(), t = e.touches ? e.touches[0] : e; return [t.clientX - b.left, t.clientY - b.top]; };
   const down = e => { e.preventDefault(); last = pt(e); }, move = e => { if (!last) return; e.preventDefault(); const p = pt(e); g.beginPath(); g.moveTo(...last); g.lineTo(...p); g.stroke(); last = p; drawn = true; }, up = () => last = null;
   canvas.addEventListener("pointerdown", down); canvas.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
-  return {clear() { g.clearRect(0, 0, r.width, r.height); drawn = false; existing = null; }, get() { return drawn ? canvas.toDataURL("image/png") : (existing || ""); }};
+  const show = src => { const i = new Image(); i.onload = () => { g.clearRect(0, 0, r.width, r.height); const s = Math.min(r.width / i.width, r.height / i.height); g.drawImage(i, (r.width - i.width * s) / 2, (r.height - i.height * s) / 2, i.width * s, i.height * s); }; i.src = src; };
+  return {clear() { g.clearRect(0, 0, r.width, r.height); drawn = false; existing = null; }, get() { return drawn ? canvas.toDataURL("image/png") : (existing || ""); },
+          set(url) { existing = url; drawn = false; show(url); }};
+}
+// photo / picture of a signature -> clean PNG: paper turned transparent, trimmed to the ink (looks like a real signature on the PDF)
+async function sigFromFile(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((ok, bad) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => bad(new Error("This picture cannot be opened – use a JPG/PNG or a photo")); i.src = url; });
+    const sc = Math.min(1, 1400 / Math.max(img.naturalWidth, img.naturalHeight)), w = Math.max(1, Math.round(img.naturalWidth * sc)), h = Math.max(1, Math.round(img.naturalHeight * sc));
+    const c = document.createElement("canvas"); c.width = w; c.height = h; const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, w, h); g.drawImage(img, 0, 0, w, h);
+    const d = g.getImageData(0, 0, w, h), px = d.data; let lum = 0;
+    for (let i = 0; i < px.length; i += 4) lum += 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+    const cut = Math.min(200, lum / (px.length / 4) - 45);   // paper brightness − margin (works for photos of paper, not only scans)
+    let x0 = w, y0 = h, x1 = -1, y1 = -1;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4, l = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+      if (l >= cut) px[i + 3] = 0; else { px[i + 3] = Math.min(255, Math.round((cut - l) * 4)); if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+    }
+    if (x1 < 0 || (x1 - x0) * (y1 - y0) < 200) throw new Error("No signature found in this picture – sign with a dark pen on white paper and take the photo close up");
+    g.putImageData(d, 0, 0);
+    const pad = 6, cx = Math.max(0, x0 - pad), cy = Math.max(0, y0 - pad), cw = Math.min(w, x1 + pad) - cx, ch = Math.min(h, y1 + pad) - cy;
+    const o = document.createElement("canvas"); o.width = cw; o.height = ch; o.getContext("2d").drawImage(c, cx, cy, cw, ch, 0, 0, cw, ch);
+    return o.toDataURL("image/png");
+  } finally { URL.revokeObjectURL(url); }
 }
 
 // ---------------------------------------------------------------- profile (registration + settings)
@@ -99,7 +123,9 @@ function profileHTML(p) {
     <label>Bill number format</label><div class="row"><input id="pPre" maxlength="8" placeholder="GS" value="${esc(p.id_prefix)}"><select id="pSep">${["-", "/", "_", ""].map(s => `<option value="${s}" ${s === (p.id_sep ?? "-") ? "selected" : ""}>${s || "none"}</option>`).join("")}</select>
       <select id="pDig">${[1, 2, 3, 4, 5, 6].map(n => `<option ${n == (p.id_digits || 3) ? "selected" : ""}>${n}</option>`).join("")}</select><input id="pNext" type="number" inputmode="numeric" min="1" value="${esc(p.id_next || 1)}"></div>
     <div class="hint">prefix · separator · digits · ${P ? "next number" : "start number"} → <b id="pPrev"></b></div>
-    <label>Signature *</label><canvas class="sig" id="pSig"></canvas><button class="b sm" id="pSigClr" style="margin-top:6px">Clear signature</button>
+    <label>Signature *</label><div class="hint">Sign with your finger, or upload a photo / picture of your signature.</div><canvas class="sig" id="pSig"></canvas>
+    <div class="row" style="margin-top:6px"><button class="b sm" id="pSigUp">📷 Upload signature picture</button><button class="b sm" id="pSigClr">Clear signature</button></div>
+    <input type="file" id="pSigF" accept="image/*" style="display:none"><div class="err" id="pSigErr"></div>
     <div class="err" id="pErr"></div>`;
 }
 function bindProfile(p) {
@@ -107,7 +133,10 @@ function bindProfile(p) {
   let auto = !p.id_prefix;
   $("#pName").oninput = () => { if (auto) $("#pPre").value = $("#pName").value.trim().split(/\s+/).filter(Boolean).map(w => w[0]).join("").slice(0, 3).toUpperCase(); prev(); };
   $("#pPre").oninput = () => { auto = false; prev(); }; ["#pSep", "#pDig", "#pNext"].forEach(s => $(s).oninput = prev); prev();
-  const sig = sigPad($("#pSig"), p.signature); $("#pSigClr").onclick = () => sig.clear();
+  const sig = sigPad($("#pSig"), p.signature); $("#pSigClr").onclick = () => { sig.clear(); showErr($("#pSigErr")); };
+  $("#pSigUp").onclick = () => $("#pSigF").click();
+  $("#pSigF").onchange = async e => { const f = e.target.files[0]; e.target.value = ""; if (!f) return; showErr($("#pSigErr"));
+    try { sig.set(await sigFromFile(f)); } catch (er) { showErr($("#pSigErr"), er); } };
   return () => {
     const o = {title: $("#pTitle").value, name: $("#pName").value.trim(), position: $("#pPos").value.trim(), email: $("#pMail").value.trim(), supervisor: $("#pSup").value.trim(),
       company: $("#pComp").value.trim(), company_address: $("#pAddr").value.trim(), home_country: $("#pCountry").value, id_prefix: $("#pPre").value.trim().toUpperCase(),
