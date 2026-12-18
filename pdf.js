@@ -83,13 +83,21 @@ function PG(pg) {
   };
   return api;
 }
-function wrap(s, width, size, bold) {   // word wrap like reportlab Paragraph
-  const out = []; for (const para of String(s ?? "").split("\n")) {
-    let line = ""; for (const word of para.split(/\s+/).filter(Boolean)) {
-      const t = line ? line + " " + word : word;
-      if (textW(t, size, bold) <= width || !line) { line = t; if (textW(line, size, bold) > width) { // very long word: hard break
-          let cut = ""; for (const ch of line) { if (textW(cut + ch, size, bold) > width && cut) { out.push(cut); cut = ""; } cut += ch; } line = cut; } }
-      else { out.push(line); line = word; }
+function wrap(s, width, size, bold) {   // word wrap exactly like reportlab Paragraph (PC): long words are split, first piece fills the current line
+  const out = [], sp = textW(" ", size, bold), cw = ch => textW(ch, size, bold);
+  for (const para of String(s ?? "").split("\n")) {
+    let line = "", lw = 0;
+    for (const word of para.split(/\s+/).filter(Boolean)) {
+      const ww = textW(word, size, bold), need = line ? lw + sp + ww : ww;
+      if (need <= width) { line = line ? line + " " + word : word; lw = need; continue; }
+      if (ww > width) {   // reportlab splitLongWords: _splitWord(word, rest of this line, then full lines)
+        let avail = line ? width - sp - lw : width, piece = "", pw = 0, pieces = [];
+        for (const ch of word) { const w = cw(ch); if (pw + w > avail) { pieces.push(piece); piece = ch; pw = w; avail = width; } else { piece += ch; pw += w; } }
+        pieces.push(piece);
+        const firstP = pieces.shift(); if (line) out.push(firstP ? line + " " + firstP : line); else out.push(firstP);
+        while (pieces.length > 1) out.push(pieces.shift());
+        line = pieces[0] || ""; lw = textW(line, size, bold);
+      } else { out.push(line); line = word; lw = ww; }
     }
     out.push(line);
   }
@@ -110,9 +118,9 @@ async function buildReport(R) {
     pg = doc.page(A3W, A3H); d = PG(pg);
     if (logo) d.image(logo, A3W - 70 * MM, 10 * MM, 60 * MM, 12 * MM);   // drawImage(…, PH-22mm, 60mm, 12mm)
     d.text(A3W / 2, 11 * MM, p.company || "", 12, true, "c"); d.text(A3W / 2, 16 * MM, p.company_address || "", 9, false, "c");
-    y = 20 * MM;
+    y = 20 * MM + FP;   // frame top + reportlab frame padding
   };
-  const bottom = A3H - 10 * MM;
+  const FP = 6, bottom = A3H - 10 * MM - FP;   // PC: Frame(10mm,10mm,…) has 6 pt padding on every side
   sumPage();
   // ---- header block: left (submission / purpose / name / period), right (currency / rate), bottoms aligned
   const curTxt = R.conv ? R.home : (R.curs.length ? R.curs : [R.home]).join(" / ");
@@ -121,8 +129,9 @@ async function buildReport(R) {
   const lw = [32 * MM, 75 * MM], lh = L.map((r, i) => i === 1 ? Math.max(wrap(r[1], lw[1] - 12, 7).length * 8.4, 9.6) + 6 : 15.6);
   const Rt = [["Currency", "Rate"], [curTxt, rateTxt]], rw = [28 * MM, 38 * MM];
   const rLines = wrap(rateTxt, rw[1] - 12, 7), rh = [15.6, Math.max(rLines.length * 8.4, 9.6) + 6];
-  const topH = Math.max(lh.reduce((a, b) => a + b, 0), rh[0] + rh[1]), x0 = 10 * MM;
-  { // left table
+  const topH = Math.max(lh.reduce((a, b) => a + b, 0), rh[0] + rh[1]), x0 = 10 * MM, yTop = (y += 0.3);   // +0.3 pt = measured vs the PC report
+  { // PC: outer Table(hAlign LEFT) starts at frame x + 6; its cells have 3 pt top/bottom padding, inner tables bottom-aligned
+    const x0 = 10 * MM + FP, y = yTop + 3;
     let yy = y + topH - lh.reduce((a, b) => a + b, 0);
     L.forEach((r, i) => {
       d.rect(x0, yy, lw[0], lh[i], 0.3); d.rect(x0 + lw[0], yy, lw[1], lh[i], 0.3);
@@ -144,7 +153,7 @@ async function buildReport(R) {
     });
     d.rect(rx, y + topH - rh[0] - rh[1], rw[0] + rw[1], rh[0] + rh[1], 0.5);
   }
-  y += topH + 4 * MM;
+  y += topH + 6 + 4 * MM;
   // ---- main table
   const info = ["Sr No", "Date [dd/mm/yy]", "Full Description of expense made", "Identifier", "Person", "Receipt No."];
   const widths = [9, 16, null, 24, 14, 16, ...HEADS.map(() => 17), 20, ...(R.conv ? [21] : [])];
@@ -171,16 +180,17 @@ async function buildReport(R) {
   // ---- signatures (kept together)
   const sigH = 9 * 1.2 + 6 + 16 * MM + 6 + 9 * 1.2 + 6;
   if (y + 10 * MM + sigH > bottom) sumPage(); else y += 10 * MM;
-  d.text(x0 + 2, y + 13, "Signature of Employee", 9, true); d.text(x0 + (usable - 80) * MM + 2, y + 13, "Signature of Supervisor", 9, true);
+  const sx = x0 + FP + 6, sx2 = x0 + FP + (usable - 80) * MM + 6;   // PC: signature Table(hAlign LEFT) at frame x + 6, cell padding 6
+  d.text(sx, y + 12, "Signature of Employee", 9, true); d.text(sx2, y + 12, "Signature of Supervisor", 9, true);
   y += 9 * 1.2 + 6;
-  if (sig) { const sc = Math.min(45 * MM / sig.w, 16 * MM / sig.h); d.image(sig, x0 + 6, y + 3 + 16 * MM - sig.h * sc, sig.w * sc, sig.h * sc); }
+  if (sig) { const sc = Math.min(45 * MM / sig.w, 16 * MM / sig.h); d.image(sig, sx, y + 3 + 16 * MM - sig.h * sc, sig.w * sc, sig.h * sc); }
   y += 16 * MM + 6;
-  d.text(x0 + 2, y + 13, emp, 9, true); d.text(x0 + (usable - 80) * MM + 2, y + 13, p.supervisor || "", 9, true);
+  d.text(sx, y + 13, emp, 9, true); d.text(sx2, y + 13, p.supervisor || "", 9, true);
   // ---- trip-wise summary page
   if (R.trip_page) {
     sumPage();
-    d.text(x0, y + 12, "TRIP-WISE SUMMARY", 12, true); y += 15;
-    d.text(x0, y + 8, `${emp} · Period ${dmyP(R.from)} to ${dmyP(R.to)} · ${R.trips.length} group(s), ${data.length} bills`, 8); y += 9.6 + 4 * MM;
+    d.text(x0 + FP, y + 12, "TRIP-WISE SUMMARY", 12, true); y += 15;
+    d.text(x0 + FP, y + 8, `${emp} · Period ${dmyP(R.from)} to ${dmyP(R.to)} · ${R.trips.length} group(s), ${data.length} bills`, 8); y += 9.6 + 4 * MM;
     const tw = [18, null, 16, 16, 10, 10, ...HEADS.map(() => 17), 20, ...(R.conv ? [21] : [])];
     tw[1] = usable - tw.reduce((a, w) => a + (w || 0), 0);
     const tt = makeTable(tw.map(w => w * MM), 6, HEADS, CONV, R.conv ? `Total (${R.home})` : null, "trip");
@@ -212,7 +222,7 @@ async function buildReport(R) {
   // ---- receipt pages (A4)
   const withPics = data.filter(r => (r.photos || []).length);
   if (withPics.length) {
-    let rp = null, rd = null, ry = 0; const rTop = 12 * MM, rBot = A4H - 14 * MM, maxw = A4W - 30 * MM;
+    let rp = null, rd = null, ry = 0; const rTop = 12 * MM + FP, rBot = A4H - 14 * MM - FP, maxw = A4W - 30 * MM, rx = 15 * MM + FP;   // PC Frame(15mm,14mm,…) + 6 pt padding
     const newR = () => { rp = doc.page(A4W, A4H); rd = PG(rp); ry = rTop; };
     newR();
     for (const r of withPics) {
@@ -221,10 +231,10 @@ async function buildReport(R) {
         const im = doc.image(ph.bytes, ph.w, ph.h);
         const pb = R.payload && (R.payload.bills || []).find(b => b.uid && b.uid === r.uid); if (pb) pb.photos.push(im.name);   // PC import takes these exact JPEG bytes
         const maxh = (ph.h / ph.w > 2.2 ? 235 : 104) * MM, sc = Math.min(maxw / ph.w, maxh / ph.h);
-        const remL = first && r.remarks ? wrap(`Remarks: ${r.remarks}`, maxw, 8.5) : [];
+        const remL = first && r.remarks ? wrap(`Remarks: ${r.remarks}`, maxw - 2 * FP, 8.5) : [];
         const headH = first ? 15 + remL.length * 10.2 + 2 * MM : 0, need = headH + ph.h * sc + 4 * MM;
         if (ry + need > rBot && ry > rTop) newR();
-        if (first) { rd.text(15 * MM, ry + 12, r.receipt_no, 12, true); ry += 15; remL.forEach(t => { rd.text(15 * MM, ry + 8.5, t, 8.5); ry += 10.2; }); ry += 2 * MM; }
+        if (first) { rd.text(rx, ry + 12, r.receipt_no, 12, true); ry += 15; remL.forEach(t => { rd.text(rx, ry + 8.5, t, 8.5); ry += 10.2; }); ry += 2 * MM; }
         rd.image(im, 15 * MM + (maxw - ph.w * sc) / 2, ry, ph.w * sc, ph.h * sc); ry += ph.h * sc + 4 * MM; first = false;
       }
     }

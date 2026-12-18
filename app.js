@@ -46,7 +46,19 @@ function convCents(cents, rate) {
 const listOf = k => [...new Set([...(LISTS[k] || []), ...(k === "site" ? [] : LIST_DEF(k))])];
 const LIST_DEF = k => DEFAULT_LISTS[k] || [];
 const rno = seq => `${P.id_prefix}${P.id_sep}${String(seq).padStart(P.id_digits, "0")}`;
-const nextSeq = () => Math.max(+P.id_next || 1, ...BILLS.map(b => b.seq + 1));
+const nextSeq = () => BILLS.reduce((m, b) => Math.max(m, b.seq + 1), +P.id_next || 1);   // no spread: works for any number of bills
+// amount as typed -> exact cents. Accepts 10000 · 10,000 · 1,00,000 · 10000.50 · 10,000.50 · 10000,50 · 10.000,50 · spaces. null = not a valid amount
+function parseAmt(v) {
+  let s = String(v).replace(/[\s'’]/g, ""); if (!s) return null;
+  const lc = s.lastIndexOf(","), ld = s.lastIndexOf(".");
+  if (lc >= 0 && ld >= 0) s = lc > ld ? s.replace(/\./g, "").replace(",", ".") : s.replace(/,/g, "");   // both: the last one is the decimal mark
+  else if (lc >= 0) s = /^\d{1,3}(,\d{2,3})*,\d{3}$/.test(s) ? s.replace(/,/g, "") : (s.split(",").length === 2 ? s.replace(",", ".") : s);   // 10,000 / 1,00,000 = thousands; 10,5 = decimal
+  else if (s.split(".").length > 2 && /^\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, "");   // 1.000.000 = thousands
+  const m = /^(\d+)(?:\.(\d+))?$/.exec(s); if (!m) return null;
+  const ip = m[1].replace(/^0+(?=\d)/, ""), fp = m[2] || "", cents = Number(ip) * 100 + Number((fp + "00").slice(0, 2));
+  if (!Number.isSafeInteger(cents) || cents <= 0) return null;
+  return {cents, fp};   // caller rejects fp longer than the currency's decimals
+}
 const tripOn = d => TRIPS.find(t => t.start <= d && t.end >= d);
 const tripById = id => TRIPS.find(t => t.id === id);
 const tripName = t => `${t.code} · ${t.site} (${dmy(t.start)} – ${dmy(t.end)})`;
@@ -116,7 +128,7 @@ function profileHTML(p) {
     <div><label>Full name *</label><input id="pName" value="${esc(p.name)}" autocomplete="name"></div></div>
     <label>Position *</label><input id="pPos" value="${esc(p.position)}">
     <label>E-mail *</label><input id="pMail" type="email" value="${esc(p.email)}" autocomplete="email">
-    <label>Supervisor (signs the report)</label><input id="pSup" value="${esc(p.supervisor ?? "Mr. Clemens Pizzinini")}">
+    <label>Supervisor (signs the report)</label><input id="pSup" value="${esc(p.supervisor ?? "")}" placeholder="e.g. Mr. Clemens Pizzinini">
     <label>Company</label><input id="pComp" value="${esc(p.company ?? "Alpitronic India Private Limited")}">
     <label>Company address</label><input id="pAddr" value="${esc(p.company_address ?? "B wing Sr. No. 210/3, Lunkad Sky Cruise, Konark Nagar, Pune, 411014")}">
     <label>Home country (report currency)</label><select id="pCountry">${countries.map(c => `<option ${c === (p.home_country || "India") ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>
@@ -219,17 +231,32 @@ async function renderBills() {
   let qT; $("#fQ").oninput = e => { clearTimeout(qT); qT = setTimeout(() => { FILT.q = e.target.value; renderBills().then(() => { const i = $("#fQ"); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }); }, 300); };
   if (!rows.length) { $("#bl").innerHTML = `<div class="empty">${BILLS.length ? "No bills for this filter." : "No bills yet.<br>Tap <b>＋</b> to add your first bill with a photo."}</div>`; return; }
   const by = {}; [...rows].reverse().forEach(r => (by[r.date.slice(0, 7)] = by[r.date.slice(0, 7)] || []).push(r));
-  let html = ""; for (const [m, rs] of Object.entries(by)) {
-    const mt = totals(rs);
-    html += `<div class="mhead"><span>${mName(m)}</span><span>${curOrder(mt).map(c => fmt(mt[c], c)).join(" + ")}</span></div><div class="list">` +
-      rs.map(r => `<div class="bill" data-id="${r.id}"><div class="th" data-ph="${r.photos[0] ?? ""}">${r.photos.length ? "" : "no<br>photo"}</div>
+  // any number of bills: every bill is listed, drawn 300 at a time while scrolling; thumbnails load only when visible
+  const billHtml = r => `<div class="bill" data-id="${r.id}"><div class="th" data-ph="${r.photos[0] ?? ""}">${r.photos.length ? "" : "no<br>photo"}</div>
         <div class="mid"><div class="t">${esc(r.description)}</div><div class="s">${esc(r.receipt_no)} · ${dmy(r.date)}${r.trip_id && tripById(r.trip_id) ? ` · <span class="tag">${esc(tripById(r.trip_id).code)}</span>` : ""}</div><div class="s">${esc(r.head)}</div></div>
-        <div class="amt">${fmt(r.amount_cents, r.currency)}</div></div>`).join("") + "</div>";
-  }
-  $("#bl").innerHTML = html;
-  $("#bl").querySelectorAll(".bill").forEach(el => el.onclick = () => openBill(BILLS.find(b => b.id == el.dataset.id)));
-  for (const th of $("#bl").querySelectorAll(".th[data-ph]")) if (th.dataset.ph) { const u = await thumb(+th.dataset.ph); if (u) th.outerHTML = `<img class="th" src="${u}">`; }
+        <div class="amt">${fmt(r.amount_cents, r.currency)}</div></div>`;
+  const bl = $("#bl"), groups = Object.entries(by); let gi = 0, bi = 0, list = null;
+  BL_OBS?.(); TH_OBS?.disconnect();
+  TH_OBS = new IntersectionObserver(es => es.forEach(async e => { if (!e.isIntersecting) return; const th = e.target; TH_OBS.unobserve(th);
+    const u = await thumb(+th.dataset.ph); if (u && th.isConnected) th.outerHTML = `<img class="th" src="${u}">`; }), {rootMargin: "400px"});
+  const more = () => {
+    let n = 0;
+    while (gi < groups.length && n < 300) {
+      const [m, rs] = groups[gi];
+      if (bi === 0) { const mt = totals(rs); bl.insertAdjacentHTML("beforeend", `<div class="mhead"><span>${mName(m)}</span><span>${curOrder(mt).map(c => fmt(mt[c], c)).join(" + ")}</span></div><div class="list"></div>`); list = bl.lastElementChild; }
+      const part = rs.slice(bi, bi + 300 - n); list.insertAdjacentHTML("beforeend", part.map(billHtml).join("")); n += part.length; bi += part.length;
+      if (bi >= rs.length) { gi++; bi = 0; }
+    }
+    bl.querySelectorAll(".th[data-ph]:not([data-o])").forEach(th => { th.dataset.o = 1; if (th.dataset.ph) TH_OBS.observe(th); });
+    if (gi >= groups.length) { $("#blMore")?.remove(); BL_OBS(); }
+  };
+  bl.insertAdjacentHTML("afterend", `<div id="blMore" class="hint" style="text-align:center;padding:14px">Loading more bills…</div>`);
+  const near = () => { const s = $("#blMore"); if (!s || !bl.isConnected) return BL_OBS(); let k = 0; while ($("#blMore") && $("#blMore").getBoundingClientRect().top < innerHeight + 1500 && k++ < 50) more(); };
+  window.addEventListener("scroll", near, {passive: true}); BL_OBS = () => window.removeEventListener("scroll", near);
+  more(); near();
+  bl.onclick = e => { const el = e.target.closest(".bill"); if (el) openBill(BILLS.find(b => b.id == el.dataset.id)); };
 }
+let BL_OBS = null, TH_OBS = null;
 
 // ---------------------------------------------------------------- bill form
 let FORM = null;
@@ -288,7 +315,8 @@ async function openBill(b) {
       $("#eNT").style.display = "none"; tripHint(); toast(`Trip ${r.code} created${r.added ? ` – ${r.added} earlier bill(s) joined it` : ""}`);
     } catch (e) { showErr($("#ntErr"), e); }
   };
-  const amtF = () => { const v = $("#eAmt").value.replace(/,/g, ".").trim(), n = Number(v); $("#eAmtF").textContent = v ? (n > 0 ? fmt(Math.round(n * 100), $("#eCur").value) : "⚠ not a valid amount") : ""; $("#eAmtF").className = v && !(n > 0) ? "miss" : "hint"; };
+  const amtF = () => { const v = $("#eAmt").value.trim(), c = $("#eCur").value, a = parseAmt(v), ok = a && a.fp.length <= decOf(c);
+    $("#eAmtF").textContent = v ? (ok ? fmt(a.cents, c) : a ? `⚠ ${c} amounts have ${decOf(c)} decimals` : "⚠ not a valid amount") : ""; $("#eAmtF").className = v && !ok ? "miss" : "hint"; };
   $("#eAmt").oninput = amtF; $("#eCur").onchange = amtF; amtF();
   $("#eCountry").onchange = () => { $("#eCur").value = COUNTRIES[$("#eCountry").value] || $("#eCur").value; amtF(); };
   $("#eDesc").onchange = () => { const v = $("#eDesc").value.trim().toUpperCase(), c = LEARN.desc_cat[v]; if (c && !$("#eCat").value) $("#eCat").value = c; $("#eHead").value = DESC_HEAD[v] || LEARN.cat_head[$("#eCat").value.trim().toUpperCase()] || $("#eHead").value; };
@@ -315,14 +343,14 @@ async function pics() {
 async function saveBill(next) {
   const err = $("#eErr"); showErr(err);
   try {
-    const cur = $("#eCur").value, d = decOf(cur), raw = $("#eAmt").value.replace(/\s/g, "").replace(",", ".");
+    const cur = $("#eCur").value, d = decOf(cur), amt = parseAmt($("#eAmt").value);
     const o = {date: $("#eDate").value, description: $("#eDesc").value.trim().toUpperCase(), category: $("#eCat").value.trim().toUpperCase(), person: $("#ePer").value.trim().toUpperCase(),
       head: $("#eHead").value, country: $("#eCountry").value, currency: cur, payment: $("#ePay").value.trim().toUpperCase(), remarks: $("#eRem").value.trim(), trip_id: +$("#eTrip").value || null};
     if (!o.date) throw new Error("Please enter the date");
     if (!o.description) throw new Error("Please enter a description");
-    if (!/^\d+(\.\d+)?$/.test(raw) || !(Number(raw) > 0)) throw new Error("Please enter a valid amount");
-    if ((raw.split(".")[1] || "").length > d) throw new Error(`${cur} amounts have ${d} decimals`);
-    { const [ip, fp = ""] = raw.split("."); o.amount_cents = Number(ip) * 100 + Number((fp + "00").slice(0, 2)); }   // exact: digits, no floating point
+    if (!amt) throw new Error("Please enter a valid amount");
+    if (amt.fp.length > d) throw new Error(`${cur} amounts have ${d} decimals`);
+    o.amount_cents = amt.cents;   // exact: digits, no floating point
     if (o.date > today() && !confirm("The date is in the future. Save anyway?")) return;
     if (FORM.photos.length + FORM.added.length === 0 && !confirm("No bill photo attached. Save without photo?")) return;
     const dup = BILLS.find(x => !x.deleted && x.date === o.date && x.amount_cents === o.amount_cents && x.currency === cur && (!FORM.b || x.id !== FORM.b.id));
@@ -440,7 +468,7 @@ async function renderExport() {
   const prev = () => {
     const rows = exportRows(), t = totals(rows), foreign = Object.keys(t).filter(c => c !== P.home_currency), typed = {};
     document.querySelectorAll("[data-rate]").forEach(i => typed[i.dataset.rate] = i.value);
-    $("#xPrev").innerHTML = `<b>${rows.length} bills</b>${curOrder(t).map(c => ` · ${fmt(t[c], c)}`).join("")}${rows.filter(r => !r.photos.length).length ? `<div class="miss">⚠ ${rows.filter(r => !r.photos.length).map(r => r.receipt_no).join(", ")} without photo</div>` : ""}`;
+    $("#xPrev").innerHTML = `<b>${rows.length} bills</b>${curOrder(t).map(c => ` · ${fmt(t[c], c)}`).join("")}${(() => { const np = rows.filter(r => !r.photos.length); return np.length ? `<div class="miss">⚠ ${np.length} without photo: ${np.slice(0, 20).map(r => r.receipt_no).join(", ")}${np.length > 20 ? ` … and ${np.length - 20} more` : ""}</div>` : ""; })()}`;
     $("#xRates").innerHTML = foreign.length ? `<label>Optional: exchange rate to ${P.home_currency} (fill all for a converted total)</label>` + foreign.map(c => `<div class="row" style="align-items:center"><span style="flex:0 0 70px">1 ${c} =</span><input data-rate="${c}" inputmode="decimal" value="${esc(typed[c] || "")}"><span style="flex:0 0 40px">${P.home_currency}</span></div>`).join("") : "";
   };
   $("#xTrip").onchange = () => { const t = tripById(+$("#xTrip").value); if (t) { $("#xFrom").value = t.start; $("#xTo").value = t.end; $("#xPur").value = `${t.site}${t.purpose ? " – " + t.purpose : ""} (${t.code})`; } prev(); };

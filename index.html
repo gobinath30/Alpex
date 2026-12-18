@@ -37,7 +37,9 @@ nav button span{font-size:20px;line-height:1}nav button.on{color:var(--acc);font
 label{display:block;font-size:12px;color:var(--mut);margin:10px 0 4px}
 input,select,textarea{width:100%;font-size:16px;padding:10px 11px;border:1px solid #cfcfd6;border-radius:10px;background:#fff;color:var(--ink);font-family:inherit}
 input[type=checkbox]{width:auto}textarea{min-height:64px}
-.row{display:flex;gap:8px}.row>*{flex:1}
+.row{display:flex;gap:8px}.row>*{flex:1;min-width:0}
+input[type=date]{-webkit-appearance:none;appearance:none;display:block;min-width:0;max-width:100%;min-height:42px;text-align:left}
+input[type=date]::-webkit-date-and-time-value{text-align:left}
 button.b{border:1px solid #cfcfd6;background:#fff;border-radius:10px;padding:11px 14px;font-size:15px;color:var(--ink)}
 button.p{background:var(--acc);color:#fff;border-color:var(--acc);font-weight:600}button.d{color:var(--bad)}button.sm{padding:6px 10px;font-size:13px}
 button:disabled{opacity:.5}
