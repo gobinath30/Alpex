@@ -1,7 +1,17 @@
 // Alpex mobile – offline: the app files are kept on the phone; data never leaves the phone.
 const V = "alpex-m-2";   // change on every app update so the phone stores the new files
 const FILES = ["./", "index.html", "app.js", "pdf.js", "data.js", "metrics.js", "logo.jpg", "icon-180.png", "icon-192.png", "icon-512.png", "manifest.webmanifest"];
-self.addEventListener("install", e => { e.waitUntil(caches.open(V).then(c => c.addAll(FILES))); self.skipWaiting(); });
+// store every app file on the phone, one by one (addAll refuses "./" + "index.html" as a duplicate in Chrome)
+self.addEventListener("install", e => {
+  e.waitUntil((async () => {
+    const c = await caches.open(V);
+    for (const f of FILES) {   // one after the other: never two writes of the same file at once
+      const r = await fetch(f, {cache: "reload"}); if (!r.ok) throw new Error(f + " " + r.status);
+      await c.delete(f); await c.put(f, r);
+    }
+  })());
+  self.skipWaiting();
+});
 self.addEventListener("activate", e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== V).map(k => caches.delete(k))))); self.clients.claim(); });
 // offline first: always open from the phone's own copy (instant, no internet needed); if online, quietly fetch a newer copy for next time
 self.addEventListener("fetch", e => {
