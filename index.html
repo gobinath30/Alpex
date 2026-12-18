@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Alpex">
+<meta name="theme-color" content="#ffffff">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="manifest" href="manifest.webmanifest">
+<title>Alpex</title>
+<style>
+:root{--acc:#0b57d0;--ink:#191919;--mut:#6b6b70;--line:#e3e3e8;--bg:#f4f4f7;--bad:#c5221f;--ok:#137333;--card:#fff}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif}
+header{position:sticky;top:0;z-index:5;background:#fff;border-bottom:1px solid var(--line);padding:calc(env(safe-area-inset-top) + 8px) 14px 8px;display:flex;align-items:center;gap:10px}
+header img{height:18px}header b{font-size:17px}header .who{margin-left:auto;color:var(--mut);font-size:12px;text-align:right}
+main{padding:12px 12px calc(84px + env(safe-area-inset-bottom))}
+nav{position:fixed;left:0;right:0;bottom:0;z-index:6;background:#fff;border-top:1px solid var(--line);display:flex;padding-bottom:env(safe-area-inset-bottom)}
+nav button{flex:1;border:0;background:none;padding:8px 0 7px;font-size:11px;color:var(--mut);display:flex;flex-direction:column;align-items:center;gap:2px}
+nav button span{font-size:20px;line-height:1}nav button.on{color:var(--acc);font-weight:600}
+.fab{position:fixed;right:16px;bottom:calc(74px + env(safe-area-inset-bottom));z-index:7;width:58px;height:58px;border-radius:50%;border:0;background:var(--acc);color:#fff;font-size:30px;box-shadow:0 6px 18px rgba(11,87,208,.35)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px;margin-bottom:10px}
+.cards{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px}.cards .card{margin:0}
+.k{font-size:12px;color:var(--mut)}.v{font-size:20px;font-weight:700}.s{font-size:12px;color:var(--mut)}
+.bill{display:flex;gap:10px;align-items:center;padding:10px 12px;background:#fff;border-bottom:1px solid var(--line)}
+.bill:first-child{border-radius:14px 14px 0 0}.bill:last-child{border-radius:0 0 14px 14px;border-bottom:0}.bill:only-child{border-radius:14px}
+.list{border:1px solid var(--line);border-radius:14px;margin-bottom:12px;overflow:hidden}
+.bill .th{width:44px;height:44px;border-radius:8px;object-fit:cover;background:#eee;flex:none;display:flex;align-items:center;justify-content:center;font-size:11px;color:var(--bad)}
+.bill .mid{flex:1;min-width:0}.bill .t{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bill .amt{font-weight:700;text-align:right;white-space:nowrap}
+.mhead{font-size:13px;font-weight:600;color:var(--mut);margin:14px 4px 6px;display:flex;justify-content:space-between}
+.tag{display:inline-block;background:#eef3fd;color:var(--acc);border-radius:6px;padding:1px 6px;font-size:11px}
+.miss{color:var(--bad)}.hint{color:var(--mut);font-size:12px}
+label{display:block;font-size:12px;color:var(--mut);margin:10px 0 4px}
+input,select,textarea{width:100%;font-size:16px;padding:10px 11px;border:1px solid #cfcfd6;border-radius:10px;background:#fff;color:var(--ink);font-family:inherit}
+input[type=checkbox]{width:auto}textarea{min-height:64px}
+.row{display:flex;gap:8px}.row>*{flex:1}
+button.b{border:1px solid #cfcfd6;background:#fff;border-radius:10px;padding:11px 14px;font-size:15px;color:var(--ink)}
+button.p{background:var(--acc);color:#fff;border-color:var(--acc);font-weight:600}button.d{color:var(--bad)}button.sm{padding:6px 10px;font-size:13px}
+button:disabled{opacity:.5}
+.sheet{position:fixed;inset:0;z-index:20;background:var(--bg);overflow:auto;display:none;padding:calc(env(safe-area-inset-top) + 0px) 0 calc(20px + env(safe-area-inset-bottom))}
+.sheet.on{display:block}.sheet .top{position:sticky;top:0;background:#fff;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;padding:10px 12px;z-index:2}
+.sheet .top b{font-size:16px}.sheet .body{padding:4px 14px 20px}
+.pics{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}.pics div{position:relative}.pics img{width:84px;height:84px;object-fit:cover;border-radius:10px;border:1px solid var(--line)}
+.pics button{position:absolute;top:-6px;right:-6px;width:24px;height:24px;border-radius:50%;border:0;background:var(--bad);color:#fff;font-size:14px;line-height:24px;padding:0}
+.err{color:var(--bad);font-size:13px;margin-top:8px;display:none}
+#toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(150px + env(safe-area-inset-bottom));background:#222;color:#fff;padding:10px 16px;border-radius:12px;font-size:14px;z-index:40;display:none;max-width:90%}
+#toast.bad{background:var(--bad)}
+.seg{display:flex;background:#e8e8ee;border-radius:10px;padding:3px;margin-bottom:10px}.seg button{flex:1;border:0;background:none;padding:7px;border-radius:8px;font-size:13px}.seg button.on{background:#fff;font-weight:600}
+.hb{display:flex;align-items:center;gap:8px;margin:6px 0;font-size:13px}.hb .l{width:42%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.hb .bar{flex:1;background:#eef0f5;border-radius:4px;height:14px}.hb .bar i{display:block;height:100%;background:#0b57d0;border-radius:4px}.hb .n{width:30%;text-align:right;font-weight:600}
+canvas.sig{width:100%;height:150px;border:1px dashed #b9b9c3;border-radius:10px;background:#fff;touch-action:none}
+.empty{text-align:center;color:var(--mut);padding:40px 10px}
+</style>
+</head>
+<body>
+<header><img src="logo.jpg" alt=""><b>Alpex</b><div class="who" id="who"></div></header>
+<main id="main"></main>
+<button class="fab" id="fab" style="display:none" aria-label="New bill">＋</button>
+<nav id="nav" style="display:none">
+  <button data-v="bills" class="on"><span>🧾</span>Bills</button><button data-v="trips"><span>🧳</span>Trips</button>
+  <button data-v="ana"><span>📊</span>Analysis</button><button data-v="export"><span>📤</span>Export</button><button data-v="set"><span>⚙️</span>Settings</button>
+</nav>
+<div class="sheet" id="sheet"><div class="top"><button class="b sm" id="shBack">‹ Back</button><b id="shTitle"></b><span id="shAct"></span></div><div class="body" id="shBody"></div></div>
+<div id="toast"></div>
+<script src="metrics.js"></script><script src="data.js"></script><script src="pdf.js"></script><script src="app.js"></script>
+</body>
+</html>
