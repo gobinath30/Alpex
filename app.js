@@ -28,7 +28,7 @@ const del = (st, k) => tx(st, "readwrite", s => s.delete(k));
 const kvGet = async (k, d) => (await getK("kv", k)) ?? d;
 const kvSet = (k, v) => put("kv", v, k);
 
-let P = null, BILLS = [], TRIPS = [], LISTS = {}, LEARN = null, VIEW = "bills", FILT = {month: "", q: "", trip: "", del: false};
+let P = null, BILLS = [], TRIPS = [], LISTS = {}, LEARN = null, VIEW = "bills", FILT = {month: "", q: "", trip: "", del: false, col: {}, from: "", to: "", open: false};
 async function loadAll() {
   P = await kvGet("profile", null); BILLS = await getAll("bills"); TRIPS = await getAll("trips");
   LISTS = await kvGet("lists", {}); LEARN = await kvGet("learn", {desc_cat: {...DESC_CAT}, cat_head: {...CAT_HEAD}});
@@ -170,20 +170,52 @@ function render() {
 }
 const months = () => [...new Set(BILLS.filter(b => !b.deleted).map(b => b.date.slice(0, 7)))].sort().reverse();
 const mName = ym => { const [y, m] = ym.split("-"); return `${MONS[+m - 1]} ${y}`; };
+// column filters (same set as the PC Bills table) + date range; shared by Bills and Analysis
+const FCOLS = [["head", "Expense column"], ["category", "Identifier"], ["person", "Person"], ["country", "Country"], ["currency", "Currency"], ["payment", "Payment"], ["photo", "Photo"]];
+const fval = (b, k) => k === "photo" ? (b.photos.length ? "With photo" : "Without photo") : (b[k] || "(empty)");
+const nFilt = () => FCOLS.filter(([k]) => FILT.col[k]).length + (FILT.from ? 1 : 0) + (FILT.to ? 1 : 0);
+function billMatch(b) {
+  return (!FILT.from || b.date >= FILT.from) && (!FILT.to || b.date <= FILT.to) && FCOLS.every(([k]) => !FILT.col[k] || fval(b, k) === FILT.col[k]);
+}
+function isoD(x) { x = new Date(x); x.setMinutes(x.getMinutes() - x.getTimezoneOffset()); return x.toISOString().slice(0, 10); }
+function presetRange(r) {   // This month / Last month / This year / All
+  const d = new Date(), y = d.getFullYear(), m = d.getMonth();
+  if (r === "m") return [isoD(new Date(y, m, 1)), isoD(new Date(y, m + 1, 0))];
+  if (r === "l") return [isoD(new Date(y, m - 1, 1)), isoD(new Date(y, m, 0))];
+  if (r === "y") return [`${y}-01-01`, `${y}-12-31`];
+  return ["", ""];
+}
+function filterPanel(onChange) {   // returns html + binds after insert
+  const pool = BILLS.filter(b => !!b.deleted === FILT.del);
+  const html = `<div id="fPanel" class="card" style="display:${FILT.open ? "" : "none"};background:#f8f9fc">
+    <div class="row"><div><label>From</label><input type="date" id="fFrom" value="${FILT.from}"></div><div><label>To</label><input type="date" id="fTo" value="${FILT.to}"></div></div>
+    <div class="row" style="margin-top:6px"><button class="b sm" data-fr="m">This month</button><button class="b sm" data-fr="l">Last month</button><button class="b sm" data-fr="y">This year</button><button class="b sm" data-fr="a">All</button></div>
+    ${FCOLS.map(([k, lab]) => { const vals = [...new Set(pool.map(b => fval(b, k)))].sort();
+      return `<label>${lab}</label><select data-fc="${k}"><option value="">All</option>${vals.map(v => `<option ${v === FILT.col[k] ? "selected" : ""}>${esc(v)}</option>`).join("")}${FILT.col[k] && !vals.includes(FILT.col[k]) ? `<option selected>${esc(FILT.col[k])}</option>` : ""}</select>`; }).join("")}
+    <button class="b sm" id="fClr" style="margin-top:10px;width:100%">✕ Clear filters</button></div>`;
+  const bind = () => {
+    $("#fFrom").onchange = e => { FILT.from = e.target.value; onChange(); }; $("#fTo").onchange = e => { FILT.to = e.target.value; onChange(); };
+    document.querySelectorAll("[data-fr]").forEach(b => b.onclick = () => { [FILT.from, FILT.to] = presetRange(b.dataset.fr); onChange(); });
+    document.querySelectorAll("[data-fc]").forEach(s => s.onchange = () => { FILT.col[s.dataset.fc] = s.value; onChange(); });
+    $("#fClr").onclick = () => { FILT.col = {}; FILT.from = FILT.to = ""; FILT.month = ""; FILT.trip = ""; FILT.q = ""; onChange(); };
+    $("#fTog").onclick = () => { FILT.open = !FILT.open; $("#fPanel").style.display = FILT.open ? "" : "none"; };
+  };
+  return {html, bind, btn: `<button class="b sm" id="fTog" style="flex:0 0 auto">⚙ Filters${nFilt() ? ` (${nFilt()})` : ""}</button>`};
+}
 async function renderBills() {
   const ms = months(); if (FILT.month && !ms.includes(FILT.month)) FILT.month = "";
-  const rows = BILLS.filter(b => !!b.deleted === FILT.del && (!FILT.month || b.date.startsWith(FILT.month)) && (!FILT.trip || (FILT.trip === "none" ? !b.trip_id : b.trip_id == FILT.trip)) &&
-    (!FILT.q || [b.receipt_no, b.description, b.category, b.remarks, b.head, b.country].join(" ").toLowerCase().includes(FILT.q.toLowerCase())));
-  const t = totals(rows), cur = curOrder(t), noPic = rows.filter(r => !r.photos.length).length;
+  const rows = BILLS.filter(b => !!b.deleted === FILT.del && (!FILT.month || b.date.startsWith(FILT.month)) && (!FILT.trip || (FILT.trip === "none" ? !b.trip_id : b.trip_id == FILT.trip)) && billMatch(b) &&
+    (!FILT.q || [b.receipt_no, b.description, b.category, b.person, b.payment, b.remarks, b.head, b.country].join(" ").toLowerCase().includes(FILT.q.toLowerCase())));
+  const t = totals(rows), cur = curOrder(t), noPic = rows.filter(r => !r.photos.length).length, fp = filterPanel(renderBills);
   $("#main").innerHTML = `<div class="row" style="margin-bottom:8px"><select id="fMonth"><option value="">All months</option>${ms.map(m => `<option value="${m}" ${m === FILT.month ? "selected" : ""}>${mName(m)}</option>`).join("")}</select>
       <select id="fTrip"><option value="">All trips</option><option value="none" ${FILT.trip === "none" ? "selected" : ""}>No trip</option>${TRIPS.map(x => `<option value="${x.id}" ${x.id == FILT.trip ? "selected" : ""}>${esc(x.code)} ${esc(x.site)}</option>`).join("")}</select></div>
-    <input id="fQ" placeholder="Search receipt, description, remarks…" value="${esc(FILT.q)}" style="margin-bottom:10px">
+    <div class="row" style="margin-bottom:10px;align-items:center"><input id="fQ" placeholder="Search receipt, description, remarks…" value="${esc(FILT.q)}">${fp.btn}</div>${fp.html}
     <div class="cards"><div class="card"><div class="k">${FILT.del ? "Deleted bills" : "Bills"}</div><div class="v">${rows.length}</div><div class="s">${noPic ? `<span class="miss">${noPic} without photo</span>` : "all with photo"}</div></div>
       ${cur.map(c => `<div class="card"><div class="k">Total ${c}</div><div class="v" style="font-size:18px">${fmt(t[c], c)}</div></div>`).join("") || '<div class="card"><div class="k">Total</div><div class="v">–</div></div>'}</div>
     <div id="bl"></div>
     <label style="display:flex;gap:8px;align-items:center;margin-top:8px"><input type="checkbox" id="fDel" ${FILT.del ? "checked" : ""}> Show deleted bills</label>`;
   $("#fMonth").onchange = e => { FILT.month = e.target.value; renderBills(); }; $("#fTrip").onchange = e => { FILT.trip = e.target.value; renderBills(); };
-  $("#fDel").onchange = e => { FILT.del = e.target.checked; renderBills(); };
+  $("#fDel").onchange = e => { FILT.del = e.target.checked; renderBills(); }; fp.bind();
   let qT; $("#fQ").oninput = e => { clearTimeout(qT); qT = setTimeout(() => { FILT.q = e.target.value; renderBills().then(() => { const i = $("#fQ"); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }); }, 300); };
   if (!rows.length) { $("#bl").innerHTML = `<div class="empty">${BILLS.length ? "No bills for this filter." : "No bills yet.<br>Tap <b>＋</b> to add your first bill with a photo."}</div>`; return; }
   const by = {}; [...rows].reverse().forEach(r => (by[r.date.slice(0, 7)] = by[r.date.slice(0, 7)] || []).push(r));
@@ -220,7 +252,12 @@ async function openBill(b) {
       <div><label>Person</label><input id="ePer" list="dlPer" autocapitalize="characters" value="${esc(b ? b.person : (last.person || "SINGLE"))}">${dl("dlPer", "person")}</div></div>
     <label>Expense column *</label><select id="eHead">${HEADS.map(h => `<option>${esc(h)}</option>`).join("")}</select>
     <label>Payment</label><input id="ePay" list="dlPay" autocapitalize="characters" value="${esc(b ? b.payment : (last.payment || ""))}">${dl("dlPay", "payment")}
-    <label>Trip</label><select id="eTrip"><option value="">No trip (HQ / local)</option>${TRIPS.map(t => `<option value="${t.id}">${esc(tripName(t))}</option>`).join("")}</select><div class="hint" id="eTripH"></div>
+    <label>Trip</label><select id="eTrip"><option value="">No trip (HQ / local)</option>${TRIPS.map(t => `<option value="${t.id}">${esc(tripName(t))}</option>`).join("")}<option value="new">＋ New trip…</option></select><div class="hint" id="eTripH"></div>
+    <div id="eNT" class="card" style="display:none;background:#f8f9fc;margin-top:6px"><b>New trip</b>
+      <label>Site / destination *</label><input id="ntSite" list="dlSite2" autocapitalize="characters">${dl("dlSite2", "site")}
+      <div class="row"><div><label>From *</label><input type="date" id="ntStart"></div><div><label>To *</label><input type="date" id="ntEnd"></div></div>
+      <label>Purpose</label><input id="ntPur"><div class="err" id="ntErr"></div>
+      <div class="row" style="margin-top:8px"><button class="b p sm" id="ntSave">Create trip</button><button class="b sm" id="ntCancel">Cancel</button></div></div>
     <label>Remarks</label><textarea id="eRem">${esc(b ? b.remarks : "")}</textarea>
     <div class="err" id="eErr"></div>
     <button class="b p" id="eSave" style="width:100%;margin-top:14px">${b ? "Save changes" : "Save bill"}</button>
@@ -232,8 +269,25 @@ async function openBill(b) {
   let tripTouched = !!b;
   const tripHint = () => { const t = tripById(+$("#eTrip").value), d = $("#eDate").value; $("#eTripH").textContent = t && (d < t.start || d > t.end) ? "⚠ bill date is outside this trip" : (!tripTouched && t ? "picked from the bill date" : ""); $("#eTripH").className = t && (d < t.start || d > t.end) ? "miss" : "hint"; };
   tripHint();
-  $("#eDate").onchange = () => { if (!tripTouched) { const t = tripOn($("#eDate").value); $("#eTrip").value = t ? t.id : ""; } tripHint(); };
-  $("#eTrip").onchange = () => { tripTouched = true; tripHint(); };
+  $("#eDate").onchange = () => { if (!tripTouched) { const t = tripOn($("#eDate").value); $("#eTrip").value = t ? t.id : ""; tripPrev = $("#eTrip").value; } tripHint(); };
+  let tripPrev = $("#eTrip").value;
+  $("#eTrip").onchange = () => {
+    if ($("#eTrip").value === "new") {   // inline new trip: the bill being typed stays as it is
+      $("#eTrip").value = tripPrev; const d = $("#eDate").value || today();
+      $("#ntStart").value = d; $("#ntEnd").value = d; $("#ntSite").value = ""; $("#ntPur").value = ""; showErr($("#ntErr")); $("#eNT").style.display = ""; $("#ntSite").focus(); return;
+    }
+    tripPrev = $("#eTrip").value; tripTouched = true; tripHint();
+  };
+  $("#ntStart").onchange = () => { if ($("#ntEnd").value < $("#ntStart").value) $("#ntEnd").value = $("#ntStart").value; };
+  $("#ntCancel").onclick = () => { $("#eNT").style.display = "none"; };
+  $("#ntSave").onclick = async () => {
+    try {
+      const r = await storeTrip(null, $("#ntSite").value, $("#ntStart").value, $("#ntEnd").value, $("#ntPur").value);
+      await loadAll(); const t = tripById(r.tr.id), o = document.createElement("option"); o.value = t.id; o.textContent = tripName(t);
+      $("#eTrip").insertBefore(o, $("#eTrip").querySelector('option[value="new"]')); $("#eTrip").value = t.id; tripPrev = String(t.id); tripTouched = true;
+      $("#eNT").style.display = "none"; tripHint(); toast(`Trip ${r.code} created${r.added ? ` – ${r.added} earlier bill(s) joined it` : ""}`);
+    } catch (e) { showErr($("#ntErr"), e); }
+  };
   const amtF = () => { const v = $("#eAmt").value.replace(/,/g, ".").trim(), n = Number(v); $("#eAmtF").textContent = v ? (n > 0 ? fmt(Math.round(n * 100), $("#eCur").value) : "⚠ not a valid amount") : ""; $("#eAmtF").className = v && !(n > 0) ? "miss" : "hint"; };
   $("#eAmt").oninput = amtF; $("#eCur").onchange = amtF; amtF();
   $("#eCountry").onchange = () => { $("#eCur").value = COUNTRIES[$("#eCountry").value] || $("#eCur").value; amtF(); };
@@ -268,7 +322,7 @@ async function saveBill(next) {
     if (!o.description) throw new Error("Please enter a description");
     if (!/^\d+(\.\d+)?$/.test(raw) || !(Number(raw) > 0)) throw new Error("Please enter a valid amount");
     if ((raw.split(".")[1] || "").length > d) throw new Error(`${cur} amounts have ${d} decimals`);
-    o.amount_cents = Math.round(Number(raw) * 100);
+    { const [ip, fp = ""] = raw.split("."); o.amount_cents = Number(ip) * 100 + Number((fp + "00").slice(0, 2)); }   // exact: digits, no floating point
     if (o.date > today() && !confirm("The date is in the future. Save anyway?")) return;
     if (FORM.photos.length + FORM.added.length === 0 && !confirm("No bill photo attached. Save without photo?")) return;
     const dup = BILLS.find(x => !x.deleted && x.date === o.date && x.amount_cents === o.amount_cents && x.currency === cur && (!FORM.b || x.id !== FORM.b.id));
@@ -300,6 +354,23 @@ function renderTrips() {
   $("#tNew").onclick = () => openTrip(null);
   $("#main").querySelectorAll("[data-t]").forEach(c => c.onclick = () => openTrip(tripById(+c.dataset.t)));
 }
+// one place for the trip rules (used by the Trips page and by "＋ New trip" inside a bill): checks, overlap, T-yymm-n code, bills join/leave
+async function storeTrip(t, site, s, e, pur) {
+  site = String(site || "").trim().toUpperCase();
+  if (!site) throw new Error("Site / destination is missing"); if (!s || !e) throw new Error("Trip start and end dates are needed"); if (e < s) throw new Error("Trip end date is before the start date");
+  const ov = TRIPS.find(x => x.start <= e && x.end >= s && (!t || x.id !== t.id));
+  if (ov) throw new Error(`Dates overlap with trip ${ov.code} (${dmy(ov.start)} to ${dmy(ov.end)}) – one day can belong to one trip only`);
+  let code = t && t.start.slice(0, 7) === s.slice(0, 7) ? t.code : null;
+  if (!code) { const pre = `T-${s.slice(2, 4)}${s.slice(5, 7)}-`, used = await kvGet("tripcodes", []); const ns = [...used, ...TRIPS.map(x => x.code)].filter(c => c.startsWith(pre)).map(c => +c.slice(pre.length)); code = pre + (Math.max(0, ...ns) + 1); await kvSet("tripcodes", [...used, code]); }
+  const tr = Object.assign(t || {uid: newUid()}, {site, start: s, end: e, purpose: String(pur || "").trim(), code}); tr.id = await put("trips", tr);
+  let moved = 0, added = 0;
+  for (const b of BILLS) {
+    if (b.trip_id === tr.id && (b.date < s || b.date > e)) { const o = TRIPS.find(x => x.id !== tr.id && x.start <= b.date && x.end >= b.date); b.trip_id = o ? o.id : null; await put("bills", b); moved++; }
+    else if (!b.trip_id && !b.deleted && b.date >= s && b.date <= e) { b.trip_id = tr.id; await put("bills", b); added++; }
+  }
+  if (!listOf("site").includes(site)) { (LISTS.site = LISTS.site || []).push(site); await kvSet("lists", LISTS); }
+  return {tr, code, added, moved};
+}
 function openTrip(t) {
   sheet(t ? `Trip ${t.code}` : "New trip", `<label>Site / destination *</label><input id="tSite" list="dlSite" autocapitalize="characters" value="${esc(t ? t.site : "")}">${dl("dlSite", "site")}
     <div class="row"><div><label>From *</label><input type="date" id="tStart" value="${t ? t.start : today()}"></div><div><label>To *</label><input type="date" id="tEnd" value="${t ? t.end : today()}"></div></div>
@@ -308,20 +379,8 @@ function openTrip(t) {
   $("#tStart").onchange = () => { if ($("#tEnd").value < $("#tStart").value) $("#tEnd").value = $("#tStart").value; };
   $("#tSave").onclick = async () => {
     try {
-      const site = $("#tSite").value.trim().toUpperCase(), s = $("#tStart").value, e = $("#tEnd").value;
-      if (!site) throw new Error("Site / destination is missing"); if (!s || !e) throw new Error("Trip start and end dates are needed"); if (e < s) throw new Error("Trip end date is before the start date");
-      const ov = TRIPS.find(x => x.start <= e && x.end >= s && (!t || x.id !== t.id));
-      if (ov) throw new Error(`Dates overlap with trip ${ov.code} (${dmy(ov.start)} to ${dmy(ov.end)}) – one day can belong to one trip only`);
-      let code = t && t.start.slice(0, 7) === s.slice(0, 7) ? t.code : null;
-      if (!code) { const pre = `T-${s.slice(2, 4)}${s.slice(5, 7)}-`, used = await kvGet("tripcodes", []); const ns = [...used, ...TRIPS.map(x => x.code)].filter(c => c.startsWith(pre)).map(c => +c.slice(pre.length)); code = pre + (Math.max(0, ...ns) + 1); await kvSet("tripcodes", [...used, code]); }
-      const tr = Object.assign(t || {}, {site, start: s, end: e, purpose: $("#tPur").value.trim(), code}); tr.id = await put("trips", tr);
-      let moved = 0, added = 0;
-      for (const b of BILLS) {
-        if (b.trip_id === tr.id && (b.date < s || b.date > e)) { const o = TRIPS.find(x => x.id !== tr.id && x.start <= b.date && x.end >= b.date); b.trip_id = o ? o.id : null; await put("bills", b); moved++; }
-        else if (!b.trip_id && !b.deleted && b.date >= s && b.date <= e) { b.trip_id = tr.id; await put("bills", b); added++; }
-      }
-      if (!listOf("site").includes(site)) { (LISTS.site = LISTS.site || []).push(site); await kvSet("lists", LISTS); }
-      await loadAll(); closeSheet(); render(); toast(`Trip ${code} saved${added ? ` – ${added} bill(s) added` : ""}${moved ? ` – ${moved} bill(s) outside the dates removed` : ""}`);
+      const r = await storeTrip(t, $("#tSite").value, $("#tStart").value, $("#tEnd").value, $("#tPur").value);
+      await loadAll(); closeSheet(); render(); toast(`Trip ${r.code} saved${r.added ? ` – ${r.added} bill(s) added` : ""}${r.moved ? ` – ${r.moved} bill(s) outside the dates removed` : ""}`);
     } catch (e) { showErr($("#tErr"), e); }
   };
   if ($("#tDel")) $("#tDel").onclick = async () => {
@@ -334,21 +393,32 @@ function openTrip(t) {
 // ---------------------------------------------------------------- analysis
 let ACUR = null;
 function hbars(obj, cur) { const e = Object.entries(obj).sort((a, b) => b[1] - a[1]), mx = Math.max(1, ...e.map(x => x[1])); return e.map(([k, v]) => `<div class="hb"><span class="l">${esc(k)}</span><span class="bar"><i style="width:${v / mx * 100}%"></i></span><span class="n">${fmt(v, cur)}</span></div>`).join(""); }
+const tripDays = t => Math.round((Date.parse(t.end) - Date.parse(t.start)) / 864e5) + 1;   // leave day and return day both count (same as PC)
 function renderAna() {
-  const act = BILLS.filter(b => !b.deleted), t = totals(act), curs = curOrder(t);
-  if (!curs.length) { $("#main").innerHTML = '<div class="empty">No bills yet.</div>'; return; }
+  // same filters as the Bills page (month, trip, column filters, dates) – like the PC, where the Bills filters drive the analysis
+  const act = BILLS.filter(b => !b.deleted && (!FILT.month || b.date.startsWith(FILT.month)) && (!FILT.trip || (FILT.trip === "none" ? !b.trip_id : b.trip_id == FILT.trip)) && billMatch(b));
+  const t = totals(act), curs = curOrder(t), fp = filterPanel(renderAna), nAll = BILLS.filter(b => !b.deleted).length;
+  const head = `<div class="row" style="margin-bottom:8px;align-items:center"><div class="hint" style="flex:1">${act.length} of ${nAll} bills${FILT.month ? ` · ${mName(FILT.month)}` : ""}${FILT.trip ? ` · ${FILT.trip === "none" ? "no trip" : esc((tripById(+FILT.trip) || {}).code || "")}` : ""}${FILT.from || FILT.to ? ` · ${dmy(FILT.from) || "start"} → ${dmy(FILT.to) || "today"}` : ""}</div>${fp.btn}</div>${fp.html}`;
+  if (!curs.length) { $("#main").innerHTML = head + `<div class="empty">${nAll ? "No bills for this filter." : "No bills yet."}</div>`; fp.bind(); return; }
   if (!curs.includes(ACUR)) ACUR = curs[0];
-  const rs = act.filter(b => b.currency === ACUR), sum = (key) => { const o = {}; rs.forEach(r => { const k = key(r); o[k] = (o[k] || 0) + r.amount_cents; }); return o; };
-  const onT = rs.filter(r => r.trip_id), nT = new Set(onT.map(r => r.trip_id)).size, tripSum = onT.reduce((a, r) => a + r.amount_cents, 0);
-  $("#main").innerHTML = `${curs.length > 1 ? `<div class="seg">${curs.map(c => `<button data-c="${c}" class="${c === ACUR ? "on" : ""}">${c}</button>`).join("")}</div>` : ""}
-    <div class="cards"><div class="card"><div class="k">Total ${ACUR}</div><div class="v" style="font-size:18px">${fmt(t[ACUR], ACUR)}</div><div class="s">${rs.length} bills</div></div>
-      <div class="card"><div class="k">Per trip (avg)</div><div class="v" style="font-size:18px">${nT ? fmt(Math.round(tripSum / nT), ACUR) : "–"}</div><div class="s">${nT} trip(s) · HQ/local ${fmt(t[ACUR] - tripSum, ACUR)}</div></div></div>
+  const rs = act.filter(b => b.currency === ACUR), T = t[ACUR], sum = key => { const o = {}; rs.forEach(r => { const k = key(r); o[k] = (o[k] || 0) + r.amount_cents; }); return o; };
+  const trips = {}; rs.forEach(r => { const tr = tripById(r.trip_id); if (!tr) return; const k = `${tr.code} · ${tr.site}`; trips[k] = trips[k] || {v: 0, n: 0, d: tripDays(tr)}; trips[k].v += r.amount_cents; trips[k].n++; });
+  const tl = Object.entries(trips), tripSpend = tl.reduce((a, [, x]) => a + x.v, 0), tripDaysSum = tl.reduce((a, [, x]) => a + x.d, 0);
+  const perDay = Object.fromEntries(tl.map(([k, x]) => [`${k} (${x.d} d)`, Math.round(x.v / x.d)]));
+  const card = (k, v, s) => `<div class="card"><div class="k">${k}</div><div class="v" style="font-size:18px">${v}</div><div class="s">${s}</div></div>`;
+  $("#main").innerHTML = head + `${curs.length > 1 ? `<div class="seg">${curs.map(c => `<button data-c="${c}" class="${c === ACUR ? "on" : ""}">${c}</button>`).join("")}</div><div class="hint" style="margin:-4px 0 8px">Different currencies are never added together.</div>` : ""}
+    <div class="cards">${card(`Total spent (${ACUR})`, fmt(T, ACUR), `${rs.length} bills`)}${card("Trips", tl.length, `${tripDaysSum} days on site`)}
+      ${card("Average per trip", tl.length ? fmt(Math.round(tripSpend / tl.length), ACUR) : "–", "trip bills only")}${card("Average per trip day", tripDaysSum ? fmt(Math.round(tripSpend / tripDaysSum), ACUR) : "–", tripDaysSum ? `${fmt(tripSpend, ACUR)} ÷ ${tripDaysSum} days` : "")}
+      ${card("HQ / local (no trip)", fmt(T - tripSpend, ACUR), `${T ? (x => x.toFixed(x < 10 ? 1 : 0))((T - tripSpend) * 100 / T) : 0} % of total`)}</div>
+    <div class="card"><b>Spent per trip</b>${hbars(sum(r => tripById(r.trip_id) ? `${tripById(r.trip_id).code} · ${tripById(r.trip_id).site}` : "No trip (HQ / local)"), ACUR)}</div>
+    <div class="card"><b>Cost per day on site, per trip</b>${tl.length ? hbars(perDay, ACUR) : '<div class="hint">No trips in this selection.</div>'}<div class="hint">Trip total ÷ trip days (leave day and return day both count).</div></div>
     <div class="card"><b>By expense column</b>${hbars(sum(r => r.head), ACUR)}</div>
-    <div class="card"><b>By trip</b>${hbars(sum(r => r.trip_id && tripById(r.trip_id) ? `${tripById(r.trip_id).code} ${tripById(r.trip_id).site}` : "HQ / local"), ACUR)}</div>
+    <div class="card"><b>By identifier</b>${hbars(sum(r => r.category || "(none)"), ACUR)}</div>
+    <div class="card"><b>By site</b>${hbars(sum(r => tripById(r.trip_id) ? tripById(r.trip_id).site : "HQ / local"), ACUR)}</div>
     <div class="card"><b>By month</b>${hbars(sum(r => mName(r.date.slice(0, 7))), ACUR)}</div>
-    <div class="card"><b>By identifier</b>${hbars(sum(r => r.category || "–"), ACUR)}</div>
-    <div class="card"><b>Biggest bills</b>${[...rs].sort((a, b) => b.amount_cents - a.amount_cents).slice(0, 5).map(r => `<div class="hb"><span class="l">${esc(r.receipt_no)} ${esc(r.description)}</span><span class="n" style="width:auto;margin-left:auto">${fmt(r.amount_cents, ACUR)}</span></div>`).join("")}</div>`;
-  $("#main").querySelectorAll("[data-c]").forEach(b => b.onclick = () => { ACUR = b.dataset.c; renderAna(); });
+    <div class="card"><b>By payment</b>${hbars(sum(r => r.payment || "(not set)"), ACUR)}</div>
+    <div class="card"><b>Biggest bills</b>${[...rs].sort((a, b) => b.amount_cents - a.amount_cents).slice(0, 8).map(r => `<div class="hb"><span class="l">${esc(r.receipt_no)} ${dmy(r.date)} ${esc(r.description)}</span><span class="n" style="width:auto;margin-left:auto">${fmt(r.amount_cents, ACUR)}</span></div>`).join("")}</div>`;
+  $("#main").querySelectorAll("[data-c]").forEach(b => b.onclick = () => { ACUR = b.dataset.c; renderAna(); }); fp.bind();
 }
 
 // ---------------------------------------------------------------- export (company PDF, made on the phone)
@@ -364,7 +434,9 @@ async function renderExport() {
     <label>Date of submission</label><input type="date" id="xSub" value="${today()}">
     <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="xTP" checked> Add trip-wise summary page</label>
     <div id="xPrev" class="card" style="margin-top:10px;background:#f8f9fc"></div><div id="xRates"></div><div class="err" id="xErr"></div>
-    <button class="b p" id="xGo" style="width:100%;margin-top:12px">📤 Create PDF and share</button></div>`;
+    <button class="b p" id="xGo" style="width:100%;margin-top:12px">📤 Create PDF and share</button>
+    <button class="b" id="xGoX" style="width:100%;margin-top:8px">📊 Create Excel and share</button>
+    <div class="hint" style="margin-top:6px">Excel = same as the PC: expense sheet with From/To dashboard, Trips sheet, Receipts with photos. To bring bills to the PC use the PDF (📲 Import from phone).</div></div>`;
   const prev = () => {
     const rows = exportRows(), t = totals(rows), foreign = Object.keys(t).filter(c => c !== P.home_currency), typed = {};
     document.querySelectorAll("[data-rate]").forEach(i => typed[i.dataset.rate] = i.value);
@@ -378,7 +450,9 @@ async function renderExport() {
     if (b.dataset.r === "l") { $("#xFrom").value = iso(new Date(y, mo - 1, 1)); $("#xTo").value = iso(new Date(y, mo, 0)); }
     if (b.dataset.r === "a") { $("#xFrom").value = f; $("#xTo").value = to; } prev(); });
   prev();
-  $("#xGo").onclick = () => doExport().catch(e => { showErr($("#xErr"), e); $("#xGo").disabled = false; $("#xGo").textContent = "📤 Create PDF and share"; });
+  const reset = () => { $("#xGo").disabled = $("#xGoX").disabled = false; $("#xGo").textContent = "📤 Create PDF and share"; $("#xGoX").textContent = "📊 Create Excel and share"; };
+  $("#xGo").onclick = () => doExport("pdf").catch(e => showErr($("#xErr"), e)).finally(reset);
+  $("#xGoX").onclick = () => doExport("xlsx").catch(e => showErr($("#xErr"), e)).finally(reset);
 }
 function exportRows() {
   const f = $("#xFrom").value, t = $("#xTo").value, tr = $("#xTrip").value;
@@ -390,14 +464,14 @@ async function imgBytes(src, maxW) {   // any image URL -> JPEG bytes on white (
   const c = document.createElement("canvas"); c.width = w; c.height = h; const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, w, h); g.drawImage(img, 0, 0, w, h);
   const blob = await new Promise(ok => c.toBlob(ok, "image/jpeg", 0.9)); return {bytes: new Uint8Array(await blob.arrayBuffer()), w, h};
 }
-async function doExport() {
+async function doExport(kind = "pdf") {
   showErr($("#xErr"));
   const f = $("#xFrom").value, to = $("#xTo").value; if (f && to && f > to) throw new Error("From date is after To date");
   const rows = exportRows(); if (!rows.length) throw new Error("No bills in this date range");
   const rates = {}; let bad = false; document.querySelectorAll("[data-rate]").forEach(i => { const v = i.value.replace(",", ".").trim(); if (v) { if (!(Number(v) > 0)) bad = true; rates[i.dataset.rate] = v; } });
   if (bad) throw new Error("An exchange rate is not a valid number");
   const need = document.querySelectorAll("[data-rate]").length; if (Object.keys(rates).length && Object.keys(rates).length < need) throw new Error("Fill every exchange rate, or leave all empty");
-  $("#xGo").disabled = true; $("#xGo").textContent = "Creating PDF…";
+  $("#xGo").disabled = $("#xGoX").disabled = true; $(kind === "pdf" ? "#xGo" : "#xGoX").textContent = kind === "pdf" ? "Creating PDF…" : "Creating Excel…";
   const home = P.home_currency, curs = [...new Set(rows.map(r => r.currency))].sort((a, b) => (a !== home) - (b !== home) || a.localeCompare(b));
   const conv = Object.keys(rates).length > 0 && curs.every(c => c === home || rates[c]) && curs.some(c => c !== home);
   const R = {p: P, HEADS, home, rates, curs, conv, from: f || rows[0].date, to: to || rows[rows.length - 1].date, purpose: $("#xPur").value, subdate: $("#xSub").value || today()};
@@ -419,14 +493,18 @@ async function doExport() {
       trip_info: t ? {uid: t.uid, code: t.code, site: t.site, start: t.start, end: t.end, purpose: t.purpose || ""} : null, photos: []}; }),
     deleted: BILLS.filter(b => b.deleted).map(b => b.uid)};
   R.logo = await imgBytes("logo.jpg", 1000); R.sig = P.signature ? await imgBytes(P.signature, 600) : null;
-  const pdf = await buildReport(R);
-  await kvSet("lastexp", {from: R.from, to: R.to, bills: R.rows.length, at: new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 19)});   // local time for display
-  P.purpose = R.purpose; await kvSet("profile", P);
   const tsel = $("#xTrip").value && $("#xTrip").value !== "none" ? tripById(+$("#xTrip").value).code + "_" : "";
-  const name = `Expenses_${P.name.replace(/[^A-Za-z0-9]+/g, "_")}_${tsel}${R.from}_to_${R.to}.pdf`;
-  const file = new File([pdf], name, {type: "application/pdf"});
-  $("#xGo").disabled = false; $("#xGo").textContent = "📤 Create PDF and share";
-  window.LAST_PDF = {name, bytes: pdf};
+  const base = `Expenses_${P.name.replace(/[^A-Za-z0-9]+/g, "_")}_${tsel}${R.from}_to_${R.to}`;
+  let file, name;
+  if (kind === "xlsx") {
+    const blob = await buildXlsx(R); name = base + ".xlsx";
+    file = new File([blob], name, {type: blob.type}); window.LAST_XLSX = {name, bytes: new Uint8Array(await blob.arrayBuffer())};
+  } else {
+    const pdf = await buildReport(R); name = base + ".pdf";
+    await kvSet("lastexp", {from: R.from, to: R.to, bills: R.rows.length, at: new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 19)});   // local time for display
+    file = new File([pdf], name, {type: "application/pdf"}); window.LAST_PDF = {name, bytes: pdf};
+  }
+  P.purpose = R.purpose; await kvSet("profile", P);
   if (navigator.canShare && navigator.canShare({files: [file]})) { try { await navigator.share({files: [file], title: name}); return; } catch (e) { if (e.name === "AbortError") return; } }
   const a = document.createElement("a"); a.href = URL.createObjectURL(file); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 10000);
   toast(`${name} created`);
