@@ -197,10 +197,10 @@ async function buildReport(R) {
     const tb = [];
     for (const g of R.trips) {
       const gc = R.curs.filter(c => g.rows.some(r => r.currency === c));
-      const days = g.start ? String(Math.round((Date.parse(g.end) - Date.parse(g.start)) / 864e5) + 1) : "";
+      const days = g.start ? String(tripDays(g)) : "";   // open trip = up to today (same as PC)
       gc.forEach((cur, k) => {
         const sub = g.rows.filter(r => r.currency === cur);
-        const c = k === 0 ? [{t: g.code, a: "c"}, {t: g.site + (gc.length === 1 ? "" : `  (${cur})`), w: 1}, {t: dmyP(g.start), a: "c"}, {t: dmyP(g.end), a: "c"}, {t: days, a: "c"}, {t: String(g.rows.length), a: "c"}]
+        const c = k === 0 ? [{t: g.code, a: "c"}, {t: g.site + (gc.length === 1 ? "" : `  (${cur})`), w: 1}, {t: dmyP(g.start), a: "c"}, {t: g.end || !g.start ? dmyP(g.end) : "open", a: "c"}, {t: days, a: "c"}, {t: String(g.rows.length), a: "c"}]
                           : [{t: ""}, {t: `(${cur})`, w: 1}, {t: ""}, {t: ""}, {t: ""}, {t: ""}];
         HEADS.forEach(h => { const v = sub.filter(r => r.head === h).reduce((a, r) => a + r.amount_cents, 0); c.push(v ? {t: fmtP(v, cur), a: "r"} : {t: ""}); });
         c.push({t: fmtP(sub.reduce((a, r) => a + r.amount_cents, 0), cur), a: "r", b: 1});

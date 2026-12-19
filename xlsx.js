@@ -195,7 +195,7 @@ async function buildXlsx(R) {
   xset(ws, sr + 4, 2, emp, {b: 1}); xset(ws, sr, tcol - 2, "Signature of Supervisor", {b: 1}); xset(ws, sr + 4, tcol - 2, p.supervisor || "", {b: 1});
   ws.freeze = [first, 4]; if (n) ws.filter = `A${hdr + 1}:${colL(last)}${lastr}`;
   // trip-wise sheet: live SUMIFS on the expense sheet (Trip No. + Currency), totals cross-checked against the sheet
-  if (data.some(r => r.trip_id)) {
+  if (R.trip_page && data.some(r => r.trip_id)) {   // off: trip-wise summary not wanted in the export
     const ts = B.sheet("Trips"); ts.landscape = true;
     const xr = col => `'Expense Report'!$${colL(col)}$${first}:$${colL(col)}$${lastr}`;
     xset(ts, 1, 1, "TRIP-WISE SUMMARY", {sz: 14, b: 1}); xset(ts, 2, 1, `${emp} · Period ${dmyP(R.from)} to ${dmyP(R.to)}`, {});
@@ -206,7 +206,7 @@ async function buildXlsx(R) {
     let rr = 5; const tFirst = rr, done = [];
     for (const g of R.trips) for (const cur of curs.filter(c => g.rows.some(r => r.currency === c))) {
       const gr = g.rows.filter(r => r.currency === cur);
-      [g.code, g.site, g.start ? {d: g.start} : null, g.end ? {d: g.end} : null, g.start ? Math.round((Date.parse(g.end) - Date.parse(g.start)) / 864e5) + 1 : null]
+      [g.code, g.site, g.start ? {d: g.start} : null, g.end ? {d: g.end} : (g.start ? "open" : null), g.start ? tripDays(g) : null]
         .forEach((v, j) => xset(ts, rr, j + 1, v, {b: j === 0, box: 1, fmt: j === 2 || j === 3 ? "DD-MMM-YY" : undefined, h: j !== 1 ? "center" : undefined}));
       xset(ts, rr, 6, null, {box: 1, h: "center"}, `COUNTIFS(${xr(tripcol)},A${rr},${xr(curcol)},G${rr})`, gr.length);
       xset(ts, rr, 7, cur, {box: 1, h: "center"});

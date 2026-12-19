@@ -59,9 +59,21 @@ function parseAmt(v) {
   if (!Number.isSafeInteger(cents) || cents <= 0) return null;
   return {cents, fp};   // caller rejects fp longer than the currency's decimals
 }
-const tripOn = d => TRIPS.find(t => t.start <= d && t.end >= d);
+// open trip = end "" (end date not known yet): covers every day from its start, also across months, until an end date is set (same as PC)
+const tEnd = t => t.end || "9999-12-31";
+const tEndTxt = t => t.end ? dmy(t.end) : "open";
+const tripOn = d => TRIPS.find(t => t.start <= d && tEnd(t) >= d);
 const tripById = id => TRIPS.find(t => t.id === id);
-const tripName = t => `${t.code} · ${t.site} (${dmy(t.start)} – ${dmy(t.end)})`;
+const tripName = t => `${t.code} · ${t.site} (${dmy(t.start)} – ${tEndTxt(t)})`;
+// From / To / "still on the trip" – one block for the Trips page (p="t") and the new-trip box in a bill (p="nt")
+const tripDatesHtml = (p, s, e) => `<div class="row"><div><label>From *</label><input type="date" id="${p}Start" value="${s}"></div><div><label>To</label><input type="date" id="${p}End" value="${e || ""}" ${e ? "" : "disabled"}></div></div>
+  <label style="display:flex;gap:8px;align-items:center;margin-top:8px"><input type="checkbox" id="${p}Open" ${e ? "" : "checked"}> Still on the trip – end date not known yet</label>`;
+function bindTripDates(p) {
+  const S_ = $(`#${p}Start`), E = $(`#${p}End`), O = $(`#${p}Open`);
+  O.onchange = () => { E.disabled = O.checked; if (O.checked) E.value = ""; else if (!E.value) E.value = today() > S_.value ? today() : S_.value; };
+  S_.onchange = () => { if (E.value && E.value < S_.value) E.value = S_.value; };
+  return () => { if (!O.checked && !E.value) throw new Error("Enter the end date, or tick “Still on the trip”"); return O.checked ? "" : E.value; };
+}
 const totals = rows => { const o = {}; rows.forEach(r => o[r.currency] = (o[r.currency] || 0) + r.amount_cents); return o; };
 const curOrder = o => Object.keys(o).sort((a, b) => (a !== P.home_currency) - (b !== P.home_currency) || a.localeCompare(b));
 
@@ -282,7 +294,7 @@ async function openBill(b) {
     <label>Trip</label><select id="eTrip"><option value="">No trip (HQ / local)</option>${TRIPS.map(t => `<option value="${t.id}">${esc(tripName(t))}</option>`).join("")}<option value="new">＋ New trip…</option></select><div class="hint" id="eTripH"></div>
     <div id="eNT" class="card" style="display:none;background:#f8f9fc;margin-top:6px"><b>New trip</b>
       <label>Site / destination *</label><input id="ntSite" list="dlSite2" autocapitalize="characters">${dl("dlSite2", "site")}
-      <div class="row"><div><label>From *</label><input type="date" id="ntStart"></div><div><label>To *</label><input type="date" id="ntEnd"></div></div>
+      ${tripDatesHtml("nt", "", "")}
       <label>Purpose</label><input id="ntPur"><div class="err" id="ntErr"></div>
       <div class="row" style="margin-top:8px"><button class="b p sm" id="ntSave">Create trip</button><button class="b sm" id="ntCancel">Cancel</button></div></div>
     <label>Remarks</label><textarea id="eRem">${esc(b ? b.remarks : "")}</textarea>
@@ -294,24 +306,26 @@ async function openBill(b) {
   $("#eHead").value = b ? b.head : "Food / Others";
   $("#eTrip").value = b ? (b.trip_id || "") : (auto ? auto.id : "");
   let tripTouched = !!b;
-  const tripHint = () => { const t = tripById(+$("#eTrip").value), d = $("#eDate").value; $("#eTripH").textContent = t && (d < t.start || d > t.end) ? "⚠ bill date is outside this trip" : (!tripTouched && t ? "picked from the bill date" : ""); $("#eTripH").className = t && (d < t.start || d > t.end) ? "miss" : "hint"; };
+  const tripHint = () => { const t = tripById(+$("#eTrip").value), d = $("#eDate").value, out = t && (d < t.start || d > tEnd(t));
+    $("#eTripH").textContent = out ? "⚠ bill date is outside this trip – on save you can extend the trip" : (!tripTouched && t ? "picked from the bill date" : ""); $("#eTripH").className = out ? "miss" : "hint"; };
   tripHint();
   $("#eDate").onchange = () => { if (!tripTouched) { const t = tripOn($("#eDate").value); $("#eTrip").value = t ? t.id : ""; tripPrev = $("#eTrip").value; } tripHint(); };
   let tripPrev = $("#eTrip").value;
   $("#eTrip").onchange = () => {
     if ($("#eTrip").value === "new") {   // inline new trip: the bill being typed stays as it is
       $("#eTrip").value = tripPrev; const d = $("#eDate").value || today();
-      $("#ntStart").value = d; $("#ntEnd").value = d; $("#ntSite").value = ""; $("#ntPur").value = ""; showErr($("#ntErr")); $("#eNT").style.display = ""; $("#ntSite").focus(); return;
+      $("#ntStart").value = d; $("#ntEnd").value = ""; $("#ntEnd").disabled = true; $("#ntOpen").checked = true; $("#ntSite").value = ""; $("#ntPur").value = ""; showErr($("#ntErr")); $("#eNT").style.display = ""; $("#ntSite").focus(); return;
     }
     tripPrev = $("#eTrip").value; tripTouched = true; tripHint();
   };
-  $("#ntStart").onchange = () => { if ($("#ntEnd").value < $("#ntStart").value) $("#ntEnd").value = $("#ntStart").value; };
+  const ntEnd = bindTripDates("nt");
   $("#ntCancel").onclick = () => { $("#eNT").style.display = "none"; };
   $("#ntSave").onclick = async () => {
     try {
-      const r = await storeTrip(null, $("#ntSite").value, $("#ntStart").value, $("#ntEnd").value, $("#ntPur").value);
-      await loadAll(); const t = tripById(r.tr.id), o = document.createElement("option"); o.value = t.id; o.textContent = tripName(t);
-      $("#eTrip").insertBefore(o, $("#eTrip").querySelector('option[value="new"]')); $("#eTrip").value = t.id; tripPrev = String(t.id); tripTouched = true;
+      const r = await storeTrip(null, $("#ntSite").value, $("#ntStart").value, ntEnd(), $("#ntPur").value);
+      await loadAll(); const t = tripById(r.tr.id);   // rebuild the list: an older open trip may just have been closed
+      $("#eTrip").innerHTML = `<option value="">No trip (HQ / local)</option>${TRIPS.map(x => `<option value="${x.id}">${esc(tripName(x))}</option>`).join("")}<option value="new">＋ New trip…</option>`;
+      $("#eTrip").value = t.id; tripPrev = String(t.id); tripTouched = true;
       $("#eNT").style.display = "none"; tripHint(); toast(`Trip ${r.code} created${r.added ? ` – ${r.added} earlier bill(s) joined it` : ""}`);
     } catch (e) { showErr($("#ntErr"), e); }
   };
@@ -352,6 +366,12 @@ async function saveBill(next) {
     if (amt.fp.length > d) throw new Error(`${cur} amounts have ${d} decimals`);
     o.amount_cents = amt.cents;   // exact: digits, no floating point
     if (o.date > today() && !confirm("The date is in the future. Save anyway?")) return;
+    { const st = tripById(o.trip_id);   // bill outside its trip -> offer to stretch the trip (trips often last longer than planned)
+      if (st && (o.date < st.start || o.date > tEnd(st))) {
+        const ns = o.date < st.start ? o.date : st.start, ne = st.end && o.date > st.end ? o.date : st.end;
+        if (!confirm(`The bill date ${dmy(o.date)} is outside trip ${st.code} (${dmy(st.start)} – ${tEndTxt(st)}).\n\nOK = extend the trip to ${dmy(ns)} – ${ne ? dmy(ne) : "open"}\nCancel = go back and change the bill`)) return;
+        await storeTrip(st, st.site, ns, ne || "", st.purpose); await loadAll();
+      } }
     if (FORM.photos.length + FORM.added.length === 0 && !confirm("No bill photo attached. Save without photo?")) return;
     const dup = BILLS.find(x => !x.deleted && x.date === o.date && x.amount_cents === o.amount_cents && x.currency === cur && (!FORM.b || x.id !== FORM.b.id));
     if (dup && !confirm(`Possible duplicate: ${dup.receipt_no} on ${dmy(dup.date)} is also ${fmt(o.amount_cents, cur)} (${dup.description}).\nSave anyway?`)) return;
@@ -374,9 +394,9 @@ async function saveBill(next) {
 function renderTrips() {
   const act = BILLS.filter(b => !b.deleted);
   $("#main").innerHTML = `<button class="b p" id="tNew" style="width:100%;margin-bottom:10px">＋ New trip</button>` + (TRIPS.length ? [...TRIPS].reverse().map(t => {
-    const rs = act.filter(b => b.trip_id === t.id), tt = totals(rs), days = Math.round((Date.parse(t.end) - Date.parse(t.start)) / 864e5) + 1;
+    const rs = act.filter(b => b.trip_id === t.id), tt = totals(rs), days = tripDays(t);
     return `<div class="card" data-t="${t.id}"><div style="display:flex;justify-content:space-between"><b>${esc(t.site)}</b><span class="tag">${esc(t.code)}</span></div>
-      <div class="s">${dmy(t.start)} – ${dmy(t.end)} · ${days} days · ${rs.length} bills${t.purpose ? " · " + esc(t.purpose) : ""}</div>
+      <div class="s">${dmy(t.start)} – ${t.end ? dmy(t.end) : '<b style="color:var(--acc)">open (still on the trip)</b>'} · ${days} day${days > 1 ? "s" : ""}${t.end ? "" : " so far"} · ${rs.length} bills${t.purpose ? " · " + esc(t.purpose) : ""}</div>
       <div style="font-weight:700;margin-top:4px">${curOrder(tt).map(c => `${fmt(tt[c], c)} <span class="hint">(${fmt(Math.round(tt[c] / days), c)}/day)</span>`).join("<br>") || "–"}</div></div>`;
   }).join("") : '<div class="empty">No trips yet. A trip = HQ → site and back; bills on those days join it automatically.</div>');
   $("#tNew").onclick = () => openTrip(null);
@@ -385,29 +405,38 @@ function renderTrips() {
 // one place for the trip rules (used by the Trips page and by "＋ New trip" inside a bill): checks, overlap, T-yymm-n code, bills join/leave
 async function storeTrip(t, site, s, e, pur) {
   site = String(site || "").trim().toUpperCase();
-  if (!site) throw new Error("Site / destination is missing"); if (!s || !e) throw new Error("Trip start and end dates are needed"); if (e < s) throw new Error("Trip end date is before the start date");
-  const ov = TRIPS.find(x => x.start <= e && x.end >= s && (!t || x.id !== t.id));
-  if (ov) throw new Error(`Dates overlap with trip ${ov.code} (${dmy(ov.start)} to ${dmy(ov.end)}) – one day can belong to one trip only`);
+  e = e || "";   // "" = still on the trip, end date not known yet
+  if (!site) throw new Error("Site / destination is missing"); if (!s) throw new Error("Trip start date is needed"); if (e && e < s) throw new Error("Trip end date is before the start date");
+  const ee = e || "9999-12-31", ovOf = () => TRIPS.filter(x => x.start <= ee && tEnd(x) >= s && (!t || x.id !== t.id)).sort((a, b) => a.start.localeCompare(b.start))[0];
+  let ov = ovOf();
+  if (ov && !ov.end && ov.start < s) {   // an older trip is still open: it ends the day before this one starts (only if the user agrees)
+    const ce = new Date(Date.parse(s) - 864e5).toISOString().slice(0, 10);   // date strings are UTC midnight -> exact day before
+    if (!confirm(`Trip ${ov.code} (${ov.site}) is still open since ${dmy(ov.start)}.\nClose it on ${dmy(ce)} (the day before this trip)?`)) throw new Error(`Trip ${ov.code} is still open – close it first (Trips → ${ov.code} → set the end date)`);
+    ov.end = ce; await put("trips", ov);
+    for (const b of BILLS) if (b.trip_id === ov.id && b.date > ce) { b.trip_id = null; await put("bills", b); }
+    ov = ovOf();
+  }
+  if (ov) throw new Error(`Dates overlap with trip ${ov.code} (${dmy(ov.start)} to ${tEndTxt(ov)}) – one day can belong to one trip only`);
   let code = t && t.start.slice(0, 7) === s.slice(0, 7) ? t.code : null;
   if (!code) { const pre = `T-${s.slice(2, 4)}${s.slice(5, 7)}-`, used = await kvGet("tripcodes", []); const ns = [...used, ...TRIPS.map(x => x.code)].filter(c => c.startsWith(pre)).map(c => +c.slice(pre.length)); code = pre + (Math.max(0, ...ns) + 1); await kvSet("tripcodes", [...used, code]); }
   const tr = Object.assign(t || {uid: newUid()}, {site, start: s, end: e, purpose: String(pur || "").trim(), code}); tr.id = await put("trips", tr);
   let moved = 0, added = 0;
   for (const b of BILLS) {
-    if (b.trip_id === tr.id && (b.date < s || b.date > e)) { const o = TRIPS.find(x => x.id !== tr.id && x.start <= b.date && x.end >= b.date); b.trip_id = o ? o.id : null; await put("bills", b); moved++; }
-    else if (!b.trip_id && !b.deleted && b.date >= s && b.date <= e) { b.trip_id = tr.id; await put("bills", b); added++; }
+    if (b.trip_id === tr.id && (b.date < s || b.date > ee)) { const o = TRIPS.find(x => x.id !== tr.id && x.start <= b.date && tEnd(x) >= b.date); b.trip_id = o ? o.id : null; await put("bills", b); moved++; }
+    else if (!b.trip_id && !b.deleted && b.date >= s && b.date <= ee) { b.trip_id = tr.id; await put("bills", b); added++; }
   }
   if (!listOf("site").includes(site)) { (LISTS.site = LISTS.site || []).push(site); await kvSet("lists", LISTS); }
   return {tr, code, added, moved};
 }
 function openTrip(t) {
   sheet(t ? `Trip ${t.code}` : "New trip", `<label>Site / destination *</label><input id="tSite" list="dlSite" autocapitalize="characters" value="${esc(t ? t.site : "")}">${dl("dlSite", "site")}
-    <div class="row"><div><label>From *</label><input type="date" id="tStart" value="${t ? t.start : today()}"></div><div><label>To *</label><input type="date" id="tEnd" value="${t ? t.end : today()}"></div></div>
+    ${tripDatesHtml("t", t ? t.start : today(), t ? t.end : "")}
     <label>Purpose</label><input id="tPur" value="${esc(t ? t.purpose : "")}"><div class="err" id="tErr"></div>
     <button class="b p" id="tSave" style="width:100%;margin-top:14px">Save trip</button>${t ? '<button class="b d" id="tDel" style="width:100%;margin-top:10px">Delete trip</button>' : ""}`);
-  $("#tStart").onchange = () => { if ($("#tEnd").value < $("#tStart").value) $("#tEnd").value = $("#tStart").value; };
+  const tEndV = bindTripDates("t");
   $("#tSave").onclick = async () => {
     try {
-      const r = await storeTrip(t, $("#tSite").value, $("#tStart").value, $("#tEnd").value, $("#tPur").value);
+      const r = await storeTrip(t, $("#tSite").value, $("#tStart").value, tEndV(), $("#tPur").value);
       await loadAll(); closeSheet(); render(); toast(`Trip ${r.code} saved${r.added ? ` – ${r.added} bill(s) added` : ""}${r.moved ? ` – ${r.moved} bill(s) outside the dates removed` : ""}`);
     } catch (e) { showErr($("#tErr"), e); }
   };
@@ -421,7 +450,7 @@ function openTrip(t) {
 // ---------------------------------------------------------------- analysis
 let ACUR = null;
 function hbars(obj, cur) { const e = Object.entries(obj).sort((a, b) => b[1] - a[1]), mx = Math.max(1, ...e.map(x => x[1])); return e.map(([k, v]) => `<div class="hb"><span class="l">${esc(k)}</span><span class="bar"><i style="width:${v / mx * 100}%"></i></span><span class="n">${fmt(v, cur)}</span></div>`).join(""); }
-const tripDays = t => Math.round((Date.parse(t.end) - Date.parse(t.start)) / 864e5) + 1;   // leave day and return day both count (same as PC)
+const tripDays = t => Math.round((Date.parse(t.end || (today() > t.start ? today() : t.start)) - Date.parse(t.start)) / 864e5) + 1;   // leave + return day both count; open trip = up to today (same as PC)
 function renderAna() {
   // same filters as the Bills page (month, trip, column filters, dates) – like the PC, where the Bills filters drive the analysis
   const act = BILLS.filter(b => !b.deleted && (!FILT.month || b.date.startsWith(FILT.month)) && (!FILT.trip || (FILT.trip === "none" ? !b.trip_id : b.trip_id == FILT.trip)) && billMatch(b));
@@ -460,7 +489,6 @@ async function renderExport() {
     <div class="row" style="margin-top:6px"><button class="b sm" data-r="m">This month</button><button class="b sm" data-r="l">Last month</button><button class="b sm" data-r="a">All</button></div>
     <label>Purpose</label><input id="xPur" value="${esc(P.purpose || "")}">
     <label>Date of submission</label><input type="date" id="xSub" value="${today()}">
-    <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="xTP" checked> Add trip-wise summary page</label>
     <div id="xPrev" class="card" style="margin-top:10px;background:#f8f9fc"></div><div id="xRates"></div><div class="err" id="xErr"></div>
     <button class="b p" id="xGo" style="width:100%;margin-top:12px">📤 Create PDF and share</button>
     <button class="b" id="xGoX" style="width:100%;margin-top:8px">📊 Create Excel and share</button>
@@ -471,7 +499,7 @@ async function renderExport() {
     $("#xPrev").innerHTML = `<b>${rows.length} bills</b>${curOrder(t).map(c => ` · ${fmt(t[c], c)}`).join("")}${(() => { const np = rows.filter(r => !r.photos.length); return np.length ? `<div class="miss">⚠ ${np.length} without photo: ${np.slice(0, 20).map(r => r.receipt_no).join(", ")}${np.length > 20 ? ` … and ${np.length - 20} more` : ""}</div>` : ""; })()}`;
     $("#xRates").innerHTML = foreign.length ? `<label>Optional: exchange rate to ${P.home_currency} (fill all for a converted total)</label>` + foreign.map(c => `<div class="row" style="align-items:center"><span style="flex:0 0 70px">1 ${c} =</span><input data-rate="${c}" inputmode="decimal" value="${esc(typed[c] || "")}"><span style="flex:0 0 40px">${P.home_currency}</span></div>`).join("") : "";
   };
-  $("#xTrip").onchange = () => { const t = tripById(+$("#xTrip").value); if (t) { $("#xFrom").value = t.start; $("#xTo").value = t.end; $("#xPur").value = `${t.site}${t.purpose ? " – " + t.purpose : ""} (${t.code})`; } prev(); };
+  $("#xTrip").onchange = () => { const t = tripById(+$("#xTrip").value); if (t) { $("#xFrom").value = t.start; $("#xTo").value = t.end || today(); $("#xPur").value = `${t.site}${t.purpose ? " – " + t.purpose : ""} (${t.code})`; } prev(); };
   ["#xFrom", "#xTo"].forEach(s => $(s).onchange = prev);
   $("#main").querySelectorAll("[data-r]").forEach(b => b.onclick = () => { const d = new Date(), y = d.getFullYear(), mo = d.getMonth(), iso = x => { x.setMinutes(x.getMinutes() - x.getTimezoneOffset()); return x.toISOString().slice(0, 10); };
     if (b.dataset.r === "m") { $("#xFrom").value = iso(new Date(y, mo, 1)); $("#xTo").value = iso(new Date(y, mo + 1, 0)); }
@@ -512,7 +540,7 @@ async function doExport(kind = "pdf") {
   }
   const groups = {}; R.rows.forEach(r => { const k = r.trip_id || 0; (groups[k] = groups[k] || {code: r.trip_code || "No trip", site: r.trip_site || "HQ / local (no trip)", start: r.trip_start, end: r.trip_end, rows: []}).rows.push(r); });
   R.trips = Object.values(groups).sort((a, b) => (a.start === null) - (b.start === null) || (a.start || "").localeCompare(b.start || "") || a.code.localeCompare(b.code));
-  R.trip_page = $("#xTP").checked && R.rows.some(r => r.trip_id);
+  R.trip_page = false;   // trip-wise summary not wanted in the export (user, 19 Dec 2026) – same on the PC
   // v2 adds what the PC needs to import the bills as its own: permanent ids, trip, remarks, and which PDF images are each bill's photos
   R.payload = {app: "Alpex", version: 2, employee: P.name, from: R.from, to: R.to, source: "Alpex mobile",
     profile: {id_prefix: P.id_prefix, id_sep: P.id_sep, id_digits: P.id_digits, home_currency: home},
@@ -560,24 +588,33 @@ async function renderSet() {
 }
 const b64 = async blob => new Promise(ok => { const r = new FileReader(); r.onload = () => ok(r.result); r.readAsDataURL(blob); });
 async function backup() {
-  $("#sMsg").textContent = "Preparing backup…";
+  const msg = t => { const e = $("#sMsg"); if (e) e.textContent = t; };
+  msg("Preparing backup…");
   const photos = []; for (const p of await getAll("photos")) photos.push({id: p.id, w: p.w, h: p.h, data: await b64(p.blob)});
-  const kv = {}; for (const k of ["profile", "lists", "learn", "last", "tripcodes"]) kv[k] = await kvGet(k, null);
-  const data = JSON.stringify({app: "Alpex-mobile-backup", version: 1, saved: nowIso(), kv, bills: BILLS, trips: TRIPS, photos});
+  const kv = await new Promise((ok, bad) => { const o = {}, t = DBH.transaction("kv"), c = t.objectStore("kv").openCursor();   // EVERY setting (profile + signature, lists, trip codes, last PDF …)
+    c.onsuccess = () => { const r = c.result; if (r) { o[r.key] = r.value; r.continue(); } }; t.oncomplete = () => ok(o); t.onerror = () => bad(t.error); });
+  const data = JSON.stringify({app: "Alpex-mobile-backup", version: 2, saved: nowIso(), kv, bills: await getAll("bills"), trips: await getAll("trips"), photos});
   const name = `Alpex_backup_${today()}.json`, file = new File([data], name, {type: "application/json"});
-  $("#sMsg").textContent = `${BILLS.length} bills, ${photos.length} photos – ${(data.length / 1048576).toFixed(1)} MB`;
+  msg(`${BILLS.length} bills, ${TRIPS.length} trips, ${photos.length} photos – ${(data.length / 1048576).toFixed(1)} MB`);
   if (navigator.canShare && navigator.canShare({files: [file]})) { try { await navigator.share({files: [file], title: name}); return; } catch (e) { if (e.name === "AbortError") return; } }
   const a = document.createElement("a"); a.href = URL.createObjectURL(file); a.download = name; a.click();
 }
 async function restore(f) {
-  const d = JSON.parse(await f.text());
-  if (d.app !== "Alpex-mobile-backup") throw new Error("This is not an Alpex backup file");
-  if (!confirm(`Restore backup of ${d.saved.slice(0, 10)} (${d.bills.length} bills, ${d.photos.length} photos)?\nThe data now on this phone is REPLACED.`)) return;
-  for (const st of ["bills", "trips", "photos", "kv"]) await tx(st, "readwrite", s => s.clear());
-  for (const p of d.photos) { const blob = await (await fetch(p.data)).blob(); await put("photos", {id: p.id, w: p.w, h: p.h, blob}); }
-  for (const b of d.bills) await put("bills", b); for (const t of d.trips) await put("trips", t);
-  for (const [k, v] of Object.entries(d.kv)) if (v !== null) await kvSet(k, v);
-  await loadAll(); start(); toast(`Restored ${d.bills.length} bills`);
+  let d; try { d = JSON.parse(await f.text()); } catch { throw new Error("This is not an Alpex backup file – nothing was changed"); }
+  if (!d || d.app !== "Alpex-mobile-backup") throw new Error("This is not an Alpex backup file");
+  if (!Array.isArray(d.bills) || !Array.isArray(d.trips) || !Array.isArray(d.photos) || !d.kv || !d.kv.profile) throw new Error("The backup file is incomplete – nothing was changed");
+  if (!confirm(`Restore backup of ${d.saved.slice(0, 10)} (${d.bills.length} bills, ${d.trips.length} trips, ${d.photos.length} photos)?\nThe data now on this phone is REPLACED.`)) return;
+  // 1) read and check EVERYTHING first – a broken file must never leave the phone half-empty
+  const photos = []; for (const p of d.photos) { const blob = await (await fetch(p.data)).blob(); if (!blob.size) throw new Error(`Photo ${p.id} in the backup is damaged – nothing was changed`); photos.push({id: p.id, w: p.w, h: p.h, blob}); }
+  const ids = new Set(photos.map(p => p.id)), lost = d.bills.filter(b => (b.photos || []).some(i => !ids.has(i)));
+  if (lost.length) throw new Error(`${lost.length} bill(s) point to photos missing from the backup (e.g. ${lost[0].receipt_no}) – nothing was changed`);
+  // 2) replace all data in ONE transaction: either everything is restored or nothing changes
+  await new Promise((ok, bad) => { const t = DBH.transaction(["bills", "trips", "photos", "kv"], "readwrite");
+    for (const st of ["bills", "trips", "photos", "kv"]) t.objectStore(st).clear();
+    photos.forEach(p => t.objectStore("photos").put(p)); d.bills.forEach(b => t.objectStore("bills").put(b)); d.trips.forEach(x => t.objectStore("trips").put(x));
+    for (const [k, v] of Object.entries(d.kv)) if (v !== null) t.objectStore("kv").put(v, k);
+    t.oncomplete = ok; t.onerror = t.onabort = () => bad(new Error("Restore failed – the phone kept its old data (" + (t.error && t.error.message) + ")")); });
+  await loadAll(); start(); toast(`Restored ${d.bills.length} bills, ${d.trips.length} trips, ${photos.length} photos`);
 }
 
 // ---------------------------------------------------------------- boot
