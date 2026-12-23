@@ -220,27 +220,56 @@ async function buildReport(R) {
     y = drawTable(tt, tb);
   }
   // ---- receipt pages (A4)
-  const withPics = data.filter(r => (r.photos || []).length);
+  const withPics = data.filter(r => (r.photos || []).length), pdfAfter = [];   // pdfAfter: {page (0-based), bytes, label} = PDF receipt pages to insert after that page
   if (withPics.length) {
     let rp = null, rd = null, ry = 0; const rTop = 12 * MM + FP, rBot = A4H - 14 * MM - FP, maxw = A4W - 30 * MM, rx = 15 * MM + FP;   // PC Frame(15mm,14mm,…) + 6 pt padding
     const newR = () => { rp = doc.page(A4W, A4H); rd = PG(rp); ry = rTop; };
     newR();
     for (const r of withPics) {
       let first = true;
+      const pb = R.payload && (R.payload.bills || []).find(b => b.uid && b.uid === r.uid);
+      if (ry > rTop && rBot - ry < 60 * MM) newR();   // PC CondPageBreak(60mm): a receipt number never alone at a page bottom
       for (const ph of r.photos) {
-        const im = doc.image(ph.bytes, ph.w, ph.h);
-        const pb = R.payload && (R.payload.bills || []).find(b => b.uid && b.uid === r.uid); if (pb) pb.photos.push(im.name);   // PC import takes these exact JPEG bytes
-        const maxh = (ph.h / ph.w > 2.2 ? 235 : 104) * MM, sc = Math.min(maxw / ph.w, maxh / ph.h);
         const remL = first && r.remarks ? wrap(`Remarks: ${r.remarks}`, maxw - 2 * FP, 8.5) : [];
-        const headH = first ? 15 + remL.length * 10.2 + 2 * MM : 0, need = headH + ph.h * sc + 4 * MM;
-        if (ry + need > rBot && ry > rTop) newR();
-        if (first) { rd.text(rx, ry + 12, r.receipt_no, 12, true); ry += 15; remL.forEach(t => { rd.text(rx, ry + 8.5, t, 8.5); ry += 10.2; }); ry += 2 * MM; }
-        rd.image(im, 15 * MM + (maxw - ph.w * sc) / 2, ry, ph.w * sc, ph.h * sc); ry += ph.h * sc + 4 * MM; first = false;
+        const headH = first ? 15 + remL.length * 10.2 + 2 * MM : 0;
+        const head = () => { if (first) { rd.text(rx, ry + 12, r.receipt_no, 12, true); ry += 15; remL.forEach(t => { rd.text(rx, ry + 8.5, t, 8.5); ry += 10.2; }); ry += 2 * MM; } };
+        if (ph.kind === "pdf") {   // like the PC: a line on this page, the PDF's own pages right after it (stamped with the number), then a new page
+          const ln = wrap(`PDF attachment: ${ph.name} (pages follow)`, maxw - 2 * FP, 8.5);
+          if (ry + headH + ln.length * 10.2 > rBot && ry > rTop) newR();
+          head(); ln.forEach(t => { rd.text(rx, ry + 8.5, t, 8.5); ry += 10.2; });
+          const att = `bill_pdf_${pdfAfter.length + 1}.pdf`;   // the original file, embedded for the PC import
+          pdfAfter.push({page: doc.pages.indexOf(rp), bytes: ph.bytes, label: r.receipt_no, att});
+          if (pb) (pb.pdfs = pb.pdfs || []).push({att, name: ph.name});
+          newR(); first = false; continue;
+        }
+        const im = doc.image(ph.bytes, ph.w, ph.h);
+        if (pb) pb.photos.push(im.name);   // PC import takes these exact JPEG bytes
+        const maxh = (ph.h / ph.w > 2.2 ? 235 : 104) * MM, sc = Math.min(maxw / ph.w, maxh / ph.h);
+        if (ry + headH + ph.h * sc + 4 * MM > rBot && ry > rTop) newR();
+        head(); rd.image(im, 15 * MM + (maxw - ph.w * sc) / 2, ry, ph.w * sc, ph.h * sc); ry += ph.h * sc + 4 * MM; first = false;
       }
     }
+    if (ry === rTop && rp === doc.pages[doc.pages.length - 1] && !rp.ops.length) doc.pages.pop();   // no empty last page
   }
   doc.attach("alpex_data.json", new TextEncoder().encode(JSON.stringify(R.payload)));
-  return doc.build();
+  const out = doc.build();
+  if (!pdfAfter.length) return out;
+  // PDF receipts: insert their pages + the number stamp (same box as the PC), keep alpex_data.json, add the original PDFs for the PC import
+  const {PDFDocument, StandardFonts, rgb} = PDFLib;
+  const main = await PDFDocument.load(out), font = await main.embedFont(StandardFonts.HelveticaBold);
+  let shift = 0;
+  for (const a of pdfAfter) {
+    const src = await PDFDocument.load(a.bytes, {ignoreEncryption: true}), pages = await main.copyPages(src, src.getPageIndices());
+    pages.forEach((pg, i) => {
+      main.insertPage(a.page + 1 + shift + i, pg);
+      const {width: wd, height: ht} = pg.getMediaBox(), tw = font.widthOfTextAtSize(a.label, 11);
+      pg.drawRectangle({x: wd - tw - 22, y: ht - 26, width: tw + 14, height: 18, color: rgb(1, 1, 1), borderColor: rgb(0, 0, 0), borderWidth: 1});
+      pg.drawText(a.label, {x: wd - tw - 15, y: ht - 21, size: 11, font, color: rgb(0, 0, 0)});
+    });
+    shift += pages.length;
+  }
+  for (const a of pdfAfter) await main.attach(a.bytes, a.att, {mimeType: "application/pdf", description: "Alpex bill PDF"});
+  return await main.save({useObjectStreams: false});
 
   // ---------- table helpers (closures over pg/d/y)
   function makeTable(W, nInfo, HEADS, CONV, convHead, kind) {

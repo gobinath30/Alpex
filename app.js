@@ -46,7 +46,25 @@ function convCents(cents, rate) {
 const listOf = k => [...new Set([...(LISTS[k] || []), ...(k === "site" ? [] : LIST_DEF(k))])];
 const LIST_DEF = k => DEFAULT_LISTS[k] || [];
 const rno = seq => `${P.id_prefix}${P.id_sep}${String(seq).padStart(P.id_digits, "0")}`;
-const nextSeq = () => BILLS.reduce((m, b) => Math.max(m, b.seq + 1), +P.id_next || 1);   // no spread: works for any number of bills
+const nextSeq = () => {   // no spread: works for any number of bills. A typed 'gs-150' blocks GS-150 too
+  let n = BILLS.reduce((m, b) => Math.max(m, b.seq + 1), +P.id_next || 1); const used = new Set(BILLS.map(b => String(b.receipt_no).toUpperCase()));
+  while (used.has(rno(n).toUpperCase())) n++; return n; };
+// Settings → Bill number: "auto" = always the next number; "manual" = the bill's own number may be typed (empty = automatic). Never twice.
+const rnoMode = () => P.rno_mode === "manual" ? "manual" : "auto";
+const cleanRno = v => String(v || "").replace(/\s+/g, " ").trim().slice(0, 40);
+// same photo added twice: fingerprint of the original file (o) and of the stored JPEG (j)
+const sha = async buf => [...new Uint8Array(await crypto.subtle.digest("SHA-256", buf))].map(v => v.toString(16).padStart(2, "0")).join("");
+let PHASH = null;   // photo id -> {o, j}; built once, saved in the photo records
+async function photoHashes() {
+  if (PHASH) return PHASH; const h = {};
+  for (const b of BILLS) for (const id of b.photos || []) { if (h[id]) continue; const p = await getK("photos", id); if (!p) continue;
+    if (!p.jhash) { p.jhash = await sha(await p.blob.arrayBuffer()); await put("photos", p); } h[id] = {o: p.ohash, j: p.jhash}; }
+  return PHASH = h;
+}
+async function sameFile(p, skipId) {   // saved bills that already have this photo
+  const h = await photoHashes(), ids = new Set(Object.keys(h).filter(id => (p.ohash && h[id].o === p.ohash) || h[id].j === p.jhash).map(Number));
+  return BILLS.filter(b => b.id !== skipId && (b.photos || []).some(id => ids.has(id)));
+}
 // amount as typed -> exact cents. Accepts 10000 · 10,000 · 1,00,000 · 10000.50 · 10,000.50 · 10000,50 · 10.000,50 · spaces. null = not a valid amount
 function parseAmt(v) {
   let s = String(v).replace(/[\s'’]/g, ""); if (!s) return null;
@@ -88,7 +106,10 @@ async function toJpeg(file) {
     return {blob, w, h};
   } finally { URL.revokeObjectURL(url); }
 }
-const photoURL = {}; async function thumb(id) { if (photoURL[id]) return photoURL[id]; const p = await getK("photos", id); return p ? (photoURL[id] = URL.createObjectURL(p.blob)) : ""; }
+const photoURL = {}; async function thumb(id) { if (photoURL[id]) return photoURL[id]; const p = await getK("photos", id); return p ? (photoURL[id] = picURL(p)) : ""; }
+// a bill PDF (receipt as PDF file, e.g. Uber) is shown as a "PDF" card with its file name
+const pdfIcon = name => "data:image/svg+xml;charset=utf-8," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="120" height="150"><rect x="2" y="2" width="116" height="146" rx="8" fill="#fff" stroke="#c62828" stroke-width="4"/><text x="60" y="72" font-size="34" font-family="Arial" font-weight="bold" fill="#c62828" text-anchor="middle">PDF</text><text x="60" y="108" font-size="11" font-family="Arial" fill="#333" text-anchor="middle">${esc(String(name || "").slice(0, 20))}</text></svg>`);
+const picURL = p => p.kind === "pdf" ? pdfIcon(p.name) : URL.createObjectURL(p.blob);
 
 // ---------------------------------------------------------------- sheet (full-screen form)
 function sheet(title, html, act) {
@@ -140,13 +161,14 @@ function profileHTML(p) {
     <div><label>Full name *</label><input id="pName" value="${esc(p.name)}" autocomplete="name"></div></div>
     <label>Position *</label><input id="pPos" value="${esc(p.position)}">
     <label>E-mail *</label><input id="pMail" type="email" value="${esc(p.email)}" autocomplete="email">
-    <label>Supervisor (signs the report)</label><input id="pSup" value="${esc(p.supervisor ?? "")}" placeholder="e.g. Mr. Clemens Pizzinini">
+    <label>Supervisor (signs the report)</label><input id="pSup" value="${esc(p.supervisor ?? "")}" placeholder="e.g. Mr. Firstname Lastname">
     <label>Company</label><input id="pComp" value="${esc(p.company ?? "Alpitronic India Private Limited")}">
     <label>Company address</label><input id="pAddr" value="${esc(p.company_address ?? "B wing Sr. No. 210/3, Lunkad Sky Cruise, Konark Nagar, Pune, 411014")}">
     <label>Home country (report currency)</label><select id="pCountry">${countries.map(c => `<option ${c === (p.home_country || "India") ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>
     <label>Bill number format</label><div class="row"><input id="pPre" maxlength="8" placeholder="GS" value="${esc(p.id_prefix)}"><select id="pSep">${["-", "/", "_", ""].map(s => `<option value="${s}" ${s === (p.id_sep ?? "-") ? "selected" : ""}>${s || "none"}</option>`).join("")}</select>
       <select id="pDig">${[1, 2, 3, 4, 5, 6].map(n => `<option ${n == (p.id_digits || 3) ? "selected" : ""}>${n}</option>`).join("")}</select><input id="pNext" type="number" inputmode="numeric" min="1" value="${esc(p.id_next || 1)}"></div>
     <div class="hint">prefix · separator · digits · ${P ? "next number" : "start number"} → <b id="pPrev"></b></div>
+    <label>Bill number</label><select id="pRno"><option value="auto">Automatic only</option><option value="manual">Manual + automatic (type the bill's own number; empty = automatic)</option></select>
     <label>Signature *</label><div class="hint">Sign with your finger, or upload a photo / picture of your signature.</div><canvas class="sig" id="pSig"></canvas>
     <div class="row" style="margin-top:6px"><button class="b sm" id="pSigUp">📷 Upload signature picture</button><button class="b sm" id="pSigClr">Clear signature</button></div>
     <input type="file" id="pSigF" accept="image/*" style="display:none"><div class="err" id="pSigErr"></div>
@@ -156,6 +178,7 @@ function bindProfile(p) {
   const prev = () => { const n = +$("#pNext").value || 1, pre = ($("#pPre").value || "XX").toUpperCase(), s = $("#pSep").value, d = +$("#pDig").value; $("#pPrev").textContent = `${pre}${s}${String(n).padStart(d, "0")}, ${pre}${s}${String(n + 1).padStart(d, "0")} …`; };
   let auto = !p.id_prefix;
   $("#pName").oninput = () => { if (auto) $("#pPre").value = $("#pName").value.trim().split(/\s+/).filter(Boolean).map(w => w[0]).join("").slice(0, 3).toUpperCase(); prev(); };
+  $("#pRno").value = p.rno_mode === "manual" ? "manual" : "auto";
   $("#pPre").oninput = () => { auto = false; prev(); }; ["#pSep", "#pDig", "#pNext"].forEach(s => $(s).oninput = prev); prev();
   const sig = sigPad($("#pSig"), p.signature); $("#pSigClr").onclick = () => { sig.clear(); showErr($("#pSigErr")); };
   $("#pSigUp").onclick = () => $("#pSigF").click();
@@ -164,7 +187,7 @@ function bindProfile(p) {
   return () => {
     const o = {title: $("#pTitle").value, name: $("#pName").value.trim(), position: $("#pPos").value.trim(), email: $("#pMail").value.trim(), supervisor: $("#pSup").value.trim(),
       company: $("#pComp").value.trim(), company_address: $("#pAddr").value.trim(), home_country: $("#pCountry").value, id_prefix: $("#pPre").value.trim().toUpperCase(),
-      id_sep: $("#pSep").value, id_digits: +$("#pDig").value, id_next: +$("#pNext").value || 1, signature: sig.get(), purpose: p.purpose || ""};
+      id_sep: $("#pSep").value, id_digits: +$("#pDig").value, id_next: +$("#pNext").value || 1, rno_mode: $("#pRno").value, signature: sig.get(), purpose: p.purpose || ""};
     o.home_currency = COUNTRIES[o.home_country] || "INR";
     if (!o.name || !o.position || !o.email) throw new Error("Name, position and e-mail are needed");
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(o.email)) throw new Error("E-mail is not valid");
@@ -187,9 +210,9 @@ function start() {
   render();
 }
 document.querySelectorAll("#nav button").forEach(b => b.onclick = () => { VIEW = b.dataset.v; document.querySelectorAll("#nav button").forEach(x => x.classList.toggle("on", x === b)); render(); window.scrollTo(0, 0); });
-$("#fab").onclick = () => openBill(null);
+$("#fab").onclick = () => openBill(null); $("#fabMany").onclick = () => openMany();
 function render() {
-  $("#fab").style.display = VIEW === "bills" || VIEW === "trips" ? "" : "none";
+  $("#fab").style.display = VIEW === "bills" || VIEW === "trips" ? "" : "none"; $("#fabMany").style.display = VIEW === "bills" ? "" : "none";
   ({bills: renderBills, trips: renderTrips, ana: renderAna, export: renderExport, set: renderSet})[VIEW]();
 }
 const months = () => [...new Set(BILLS.filter(b => !b.deleted).map(b => b.date.slice(0, 7)))].sort().reverse();
@@ -279,8 +302,9 @@ async function openBill(b) {
   const auto = tripOn(b ? b.date : (last.date || today()));
   sheet(b ? `Bill ${b.receipt_no}` : `New bill · ${rno(nextSeq())}`, `
     <label>Bill photo</label><div class="row"><button class="b" id="eCam">📷 Take photo</button><button class="b" id="eLib">🖼 From photos</button></div>
-    <input type="file" id="eCamF" accept="image/*" capture="environment" style="display:none"><input type="file" id="eLibF" accept="image/*" multiple style="display:none">
-    <div class="pics" id="ePics"></div>
+    <input type="file" id="eCamF" accept="image/*" capture="environment" style="display:none"><input type="file" id="eLibF" accept="image/*,application/pdf" multiple style="display:none">
+    <div class="pics" id="ePics"></div><div class="err" id="eDup"></div>
+    <label>Receipt / bill number</label><input id="eRno" maxlength="40" autocomplete="off"><div class="hint" id="eRnoH"></div>
     <div class="row"><div><label>Date *</label><input type="date" id="eDate" value="${b ? b.date : (last.date || today())}"></div>
       <div><label>Amount *</label><input id="eAmt" inputmode="decimal" placeholder="0.00" value="${b ? (b.amount_cents / 100).toFixed(decOf(b.currency)) : ""}"></div></div>
     <div class="row"><div><label>Country</label><select id="eCountry">${Object.keys(COUNTRIES).sort().map(c => `<option ${c === country ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></div>
@@ -302,6 +326,9 @@ async function openBill(b) {
     <button class="b p" id="eSave" style="width:100%;margin-top:14px">${b ? "Save changes" : "Save bill"}</button>
     ${b ? `<button class="b d" id="eDel" style="width:100%;margin-top:10px">${b.deleted ? "Restore bill" : "Delete bill"}</button>` : `<button class="b" id="eSaveNext" style="width:100%;margin-top:10px">Save and add next</button>`}`);
   $("#sheet")._dirty = false; $("#shBody").oninput = () => $("#sheet")._dirty = true;
+  { const man = rnoMode() === "manual", nx = rno(nextSeq());
+    $("#eRno").value = b ? b.receipt_no : (man ? "" : nx); $("#eRno").readOnly = !man; $("#eRno").placeholder = `automatic: ${nx}`;
+    $("#eRnoH").textContent = man ? `Type the bill's own number, or leave it empty for the next automatic number. A number can be used only once.` : "Automatic number (to type your own: Settings → Edit details & signature → Bill number)"; }
   $("#eCur").value = b ? b.currency : (last.currency && last.country === country ? last.currency : COUNTRIES[country] || P.home_currency);
   $("#eHead").value = b ? b.head : "Food / Others";
   $("#eTrip").value = b ? (b.trip_id || "") : (auto ? auto.id : "");
@@ -336,7 +363,7 @@ async function openBill(b) {
   $("#eDesc").onchange = () => { const v = $("#eDesc").value.trim().toUpperCase(), c = LEARN.desc_cat[v]; if (c && !$("#eCat").value) $("#eCat").value = c; $("#eHead").value = DESC_HEAD[v] || LEARN.cat_head[$("#eCat").value.trim().toUpperCase()] || $("#eHead").value; };
   $("#eCat").onchange = () => { const h = DESC_HEAD[$("#eDesc").value.trim().toUpperCase()] || LEARN.cat_head[$("#eCat").value.trim().toUpperCase()]; if (h) $("#eHead").value = h; };   // same order as the PC
   $("#eCam").onclick = () => $("#eCamF").click(); $("#eLib").onclick = () => $("#eLibF").click();
-  const addF = async files => { for (const f of files) { try { FORM.added.push(await toJpeg(f)); $("#sheet")._dirty = true; } catch (e) { toast(e.message, 1); } } pics(); };
+  const addF = async files => { for (const f of files) { try { FORM.added.push(await prepPhoto(f, b ? b.id : null)); $("#sheet")._dirty = true; } catch (e) { toast(e.message, 1); } } pics(); };
   $("#eCamF").onchange = e => { addF([...e.target.files]); e.target.value = ""; }; $("#eLibF").onchange = e => { addF([...e.target.files]); e.target.value = ""; };
   pics();
   $("#eSave").onclick = () => saveBill(false);
@@ -349,10 +376,43 @@ async function openBill(b) {
 }
 async function pics() {
   const old = await Promise.all(FORM.photos.map(async id => `<div><img src="${await thumb(id)}"><button data-ro="${id}">×</button></div>`));
-  const neu = FORM.added.map((p, i) => `<div><img src="${URL.createObjectURL(p.blob)}"><button data-rn="${i}">×</button></div>`);
+  const neu = FORM.added.map((p, i) => `<div><img src="${picURL(p)}"><button data-rn="${i}">×</button></div>`);
   $("#ePics").innerHTML = old.join("") + neu.join("");
+  const d = FORM.added.map((p, i) => p.dup ? `⛔ SAME FILE: new photo / PDF ${i + 1} is ${p.dup} – remove it (×) unless this really is another bill.`
+    : FORM.added.findIndex(x => x.jhash === p.jhash || (x.ohash && x.ohash === p.ohash)) < i ? `⛔ SAME FILE: new photo / PDF ${i + 1} is added twice – remove one (×).` : "").filter(Boolean);
+  FORM.dupTxt = d.join("\n");
+  $("#eDup").innerHTML = d.map(esc).join("<br>"); $("#eDup").style.display = d.length ? "block" : "none";
   $("#ePics").querySelectorAll("[data-ro]").forEach(x => x.onclick = () => { FORM.photos = FORM.photos.filter(i => i != x.dataset.ro); pics(); });
   $("#ePics").querySelectorAll("[data-rn]").forEach(x => x.onclick = () => { FORM.added.splice(+x.dataset.rn, 1); pics(); });
+}
+async function prepPhoto(f, skipId) {   // picture -> JPEG (PDF stays as it is) + fingerprints; .dup = text when a saved bill already has this file
+  let p;
+  if (f.type === "application/pdf" || /\.pdf$/i.test(f.name)) {
+    const bytes = new Uint8Array(await f.arrayBuffer()); let pages = 0;
+    try { pages = (await PDFLib.PDFDocument.load(bytes, {ignoreEncryption: true})).getPageCount(); } catch (e) { pages = 0; }
+    if (!pages) throw new Error(`${f.name}: this PDF cannot be read`);
+    p = {kind: "pdf", name: f.name, pages, blob: new Blob([bytes], {type: "application/pdf"})}; p.ohash = p.jhash = await sha(bytes);
+  } else { p = await toJpeg(f); p.ohash = await sha(await f.arrayBuffer()); p.jhash = await sha(await p.blob.arrayBuffer()); }
+  const saved = await sameFile(p, skipId);
+  p.dup = saved.length ? `already saved as ${saved.map(x => `${x.receipt_no} (${dmy(x.date)}, ${x.description}${x.deleted ? ", deleted" : ""})`).join(", ")}` : "";
+  return p;
+}
+const samePic = (a, b) => a.jhash === b.jhash || (a.ohash && a.ohash === b.ohash);
+async function storePhotos(list) {   // new photos -> photo ids (with their fingerprints for the same-photo check)
+  const ids = [];
+  for (const p of list) { const id = await put("photos", p.kind === "pdf" ? {kind: "pdf", name: p.name, pages: p.pages, blob: p.blob, ohash: p.ohash, jhash: p.jhash} : {blob: p.blob, w: p.w, h: p.h, ohash: p.ohash, jhash: p.jhash}); ids.push(id); if (PHASH) PHASH[id] = {o: p.ohash, j: p.jhash}; }
+  return ids;
+}
+async function newBill(o, own, ids) {   // typed number: sort number below 0 (automatic numbers keep running); empty: next automatic number
+  const b = {...o, photos: ids, deleted: 0, created: nowIso(), updated: nowIso()};
+  if (own) Object.assign(b, {seq: BILLS.reduce((m, x) => Math.min(m, x.seq), 0) - 1, receipt_no: own});
+  else { const seq = nextSeq(); Object.assign(b, {seq, receipt_no: rno(seq)}); P.id_next = seq + 1; await kvSet("profile", P); }
+  b.id = await put("bills", b); BILLS.push(b); return b;
+}
+async function remember(o) {   // learn + remember like the PC app
+  if (o.category) { LEARN.desc_cat[o.description] = o.category; LEARN.cat_head[o.category] = o.head; await kvSet("learn", LEARN); }
+  for (const [k, v] of [["description", o.description], ["category", o.category], ["person", o.person], ["payment", o.payment]]) if (v && !listOf(k).includes(v)) (LISTS[k] = LISTS[k] || []).push(v);
+  await kvSet("lists", LISTS); await kvSet("last", {date: o.date, country: o.country, currency: o.currency, person: o.person, payment: o.payment});
 }
 async function saveBill(next) {
   const err = $("#eErr"); showErr(err);
@@ -365,6 +425,9 @@ async function saveBill(next) {
     if (!amt) throw new Error("Please enter a valid amount");
     if (amt.fp.length > d) throw new Error(`${cur} amounts have ${d} decimals`);
     o.amount_cents = amt.cents;   // exact: digits, no floating point
+    const own = rnoMode() === "manual" ? cleanRno($("#eRno").value) : "";   // typed number = this bill's number; empty = automatic / unchanged
+    if (own) { const x = BILLS.find(x => String(x.receipt_no).toUpperCase() === own.toUpperCase() && (!FORM.b || x.id !== FORM.b.id));
+      if (x) throw new Error(`Receipt number ${own} is already used by another bill (${x.receipt_no}, ${dmy(x.date)}, ${x.description}${x.deleted ? ", deleted" : ""}). Every bill needs its own number.`); }
     if (o.date > today() && !confirm("The date is in the future. Save anyway?")) return;
     { const st = tripById(o.trip_id);   // bill outside its trip -> offer to stretch the trip (trips often last longer than planned)
       if (st && (o.date < st.start || o.date > tEnd(st))) {
@@ -375,19 +438,110 @@ async function saveBill(next) {
     if (FORM.photos.length + FORM.added.length === 0 && !confirm("No bill photo attached. Save without photo?")) return;
     const dup = BILLS.find(x => !x.deleted && x.date === o.date && x.amount_cents === o.amount_cents && x.currency === cur && (!FORM.b || x.id !== FORM.b.id));
     if (dup && !confirm(`Possible duplicate: ${dup.receipt_no} on ${dmy(dup.date)} is also ${fmt(o.amount_cents, cur)} (${dup.description}).\nSave anyway?`)) return;
-    $("#eSave").disabled = true;
-    const ids = [...FORM.photos]; for (const p of FORM.added) ids.push(await put("photos", p));
-    let b;
-    if (FORM.b) b = Object.assign(FORM.b, o, {photos: ids, updated: nowIso()});
-    else { const seq = nextSeq(); b = {...o, seq, receipt_no: rno(seq), photos: ids, deleted: 0, created: nowIso(), updated: nowIso()}; P.id_next = seq + 1; await kvSet("profile", P); }
-    b.id = await put("bills", b);
-    // learn + remember like the PC app
-    if (o.category) { LEARN.desc_cat[o.description] = o.category; LEARN.cat_head[o.category] = o.head; await kvSet("learn", LEARN); }
-    for (const [k, v] of [["description", o.description], ["category", o.category], ["person", o.person], ["payment", o.payment]]) if (v && !listOf(k).includes(v)) (LISTS[k] = LISTS[k] || []).push(v);
-    await kvSet("lists", LISTS); await kvSet("last", {date: o.date, country: o.country, currency: cur, person: o.person, payment: o.payment});
+    if (FORM.dupTxt && !confirm(`${FORM.dupTxt}\n\nSave anyway?`)) return;
+    $("#eSave").disabled = true; if ($("#eSaveNext")) $("#eSaveNext").disabled = true;
+    const ids = [...FORM.photos, ...await storePhotos(FORM.added)];
+    let b = null;
+    if (FORM.b) { b = Object.assign(FORM.b, o, {photos: ids, updated: nowIso()}); if (own) b.receipt_no = own; }
+    if (b) b.id = await put("bills", b); else b = await newBill(o, own, ids);
+    await remember(o);
     await loadAll(); toast(`${b.receipt_no} saved – ${fmt(b.amount_cents, cur)}`); $("#sheet")._dirty = false;
     if (next) openBill(null); else { closeSheet(); render(); }
-  } catch (e) { showErr(err, e); $("#eSave").disabled = false; }
+  } catch (e) { showErr(err, e); $("#eSave").disabled = false; if ($("#eSaveNext")) $("#eSaveNext").disabled = false; }
+}
+
+// ---------------------------------------------------------------- 📚 Many bills: choose all photos at once, one row per bill, save all together
+let MANY = [];   // rows {pics, date, amt, country, cur, desc, cat, rno, err}
+async function openMany() {
+  const last = await kvGet("last", {}), country = last.country || P.home_country;
+  const def = {country, cur: last.currency && last.country === country ? last.currency : COUNTRIES[country] || P.home_currency, date: last.date || today()};
+  MANY = [];
+  sheet("Many bills", `
+    <div class="hint">Choose all bill photos at once – one photo = one bill. A bill with 2 pages: tap “⤴ same bill as above”. Type each amount (the phone cannot read bills), then <b>Save all</b>.</div>
+    <div class="row" style="margin-top:8px"><button class="b" id="mLib">🖼 Choose photos</button><button class="b" id="mCam">📷 Take photo</button></div>
+    <input type="file" id="mLibF" accept="image/*,application/pdf" multiple style="display:none"><input type="file" id="mCamF" accept="image/*" capture="environment" style="display:none">
+    <div class="hint" id="mSt"></div><div id="mRows"></div><div class="err" id="mErr"></div>
+    <button class="b p" id="mSave" style="width:100%;margin-top:14px;display:none"></button>${dl("dlDesc", "description")}${dl("dlCat", "category")}`);
+  $("#sheet")._dirty = false;
+  const add = async files => {
+    for (const [i, f] of files.entries()) {
+      $("#mSt").textContent = `Preparing photo ${i + 1} of ${files.length}…`;
+      try { const p = await prepPhoto(f, null); p.url = picURL(p); MANY.push({pics: [p], date: def.date, amt: "", country: def.country, cur: def.cur, desc: "", cat: "", rno: "", err: ""}); }
+      catch (e) { toast(e.message, 1); }
+    }
+    $("#mSt").textContent = ""; $("#sheet")._dirty = MANY.length > 0; manyRows();
+  };
+  $("#mLib").onclick = () => $("#mLibF").click(); $("#mCam").onclick = () => $("#mCamF").click();
+  for (const id of ["#mLibF", "#mCamF"]) $(id).onchange = e => { const fs = [...e.target.files]; e.target.value = ""; add(fs); };
+  $("#mSave").onclick = saveMany;
+}
+function manyRows() {
+  const man = rnoMode() === "manual", all = MANY.flatMap(r => r.pics);
+  const opt = (list, v) => list.map(x => `<option ${x === v ? "selected" : ""}>${esc(x)}</option>`).join("");
+  $("#mRows").innerHTML = MANY.map((r, i) => {
+    const warn = r.pics.map(p => p.dup ? `⛔ SAME FILE: ${p.dup}` : all.findIndex(q => samePic(q, p)) < all.indexOf(p) ? "⛔ SAME FILE: chosen twice in this list – remove one (×)" : "").filter(Boolean);
+    return `<div class="card" style="margin-top:10px">
+      <div class="row" style="align-items:center"><b>Bill ${i + 1}</b>${i ? `<button class="b sm" data-join="${i}">⤴ same bill as above</button>` : ""}${r.pics.length > 1 ? `<button class="b sm" data-split="${i}">split last page</button>` : ""}<button class="b sm d" data-del="${i}" style="flex:0 0 auto">×</button></div>
+      <div style="display:flex;gap:6px;overflow-x:auto;margin:6px 0">${r.pics.map(p => `<img src="${p.url}" style="height:120px;border-radius:6px">`).join("")}</div>
+      ${warn.length ? `<div class="miss">${warn.map(esc).join("<br>")}</div>` : ""}
+      <div class="row"><div><label>Date *</label><input type="date" data-i="${i}" data-k="date" value="${r.date}"></div><div><label>Amount *</label><input inputmode="decimal" placeholder="0.00" data-i="${i}" data-k="amt" value="${esc(r.amt)}"></div></div>
+      <div class="row"><div><label>Country</label><select data-i="${i}" data-k="country">${opt(Object.keys(COUNTRIES).sort(), r.country)}</select></div><div><label>Currency</label><select data-i="${i}" data-k="cur">${opt(Object.keys(CURR).sort(), r.cur)}</select></div></div>
+      <label>Description *</label><input list="dlDesc" autocapitalize="characters" placeholder="e.g. LUNCH" data-i="${i}" data-k="desc" value="${esc(r.desc)}">
+      <label>Identifier</label><input list="dlCat" autocapitalize="characters" data-i="${i}" data-k="cat" value="${esc(r.cat)}">
+      ${man ? `<label>Receipt / bill number</label><input maxlength="40" autocomplete="off" placeholder="empty = automatic" data-i="${i}" data-k="rno" value="${esc(r.rno)}">` : ""}
+      ${r.err ? `<div class="err" style="display:block">${esc(r.err)}</div>` : ""}</div>`;
+  }).join("");
+  $("#mRows").querySelectorAll("[data-k]").forEach(x => x.oninput = x.onchange = () => {
+    const r = MANY[+x.dataset.i]; r[x.dataset.k] = x.value; $("#sheet")._dirty = true;
+    if (x.dataset.k === "country" && COUNTRIES[x.value]) { r.cur = COUNTRIES[x.value]; x.closest(".card").querySelector("[data-k=cur]").value = r.cur; }
+  });
+  $("#mRows").querySelectorAll("[data-join]").forEach(x => x.onclick = () => { const i = +x.dataset.join; MANY[i - 1].pics.push(...MANY[i].pics); MANY.splice(i, 1); manyRows(); });
+  $("#mRows").querySelectorAll("[data-split]").forEach(x => x.onclick = () => { const i = +x.dataset.split, p = MANY[i].pics.pop(); MANY.splice(i + 1, 0, {...MANY[i], pics: [p], amt: "", rno: "", err: ""}); manyRows(); });
+  $("#mRows").querySelectorAll("[data-del]").forEach(x => x.onclick = () => { MANY.splice(+x.dataset.del, 1); manyRows(); });
+  $("#mSave").style.display = MANY.length ? "" : "none"; $("#mSave").textContent = `Save all ${MANY.length} bill${MANY.length === 1 ? "" : "s"}`; $("#mSave").disabled = false;
+}
+async function saveMany() {
+  const err = $("#mErr"); showErr(err);
+  const last = await kvGet("last", {}), man = rnoMode() === "manual", seen = {}, jobs = [];
+  MANY.forEach((r, i) => {   // check every bill first: nothing is saved while one is wrong
+    r.err = "";
+    try {
+      const amt = parseAmt(r.amt), d = decOf(r.cur), desc = r.desc.trim().toUpperCase(), cat = r.cat.trim().toUpperCase() || LEARN.desc_cat[desc] || "";
+      if (!r.date) throw new Error("enter the date");
+      if (!amt) throw new Error("enter a valid amount");
+      if (amt.fp.length > d) throw new Error(`${r.cur} amounts have ${d} decimals`);
+      if (!desc) throw new Error("enter a description");
+      const own = man ? cleanRno(r.rno) : "", k = own.toUpperCase();
+      if (own) {
+        const x = BILLS.find(b => String(b.receipt_no).toUpperCase() === k);
+        if (x) throw new Error(`number ${own} is already used by another bill (${x.receipt_no}, ${dmy(x.date)}, ${x.description}${x.deleted ? ", deleted" : ""})`);
+        if (seen[k]) throw new Error(`number ${own} is also typed on bill ${seen[k]}`);
+        seen[k] = i + 1;
+      }
+      const t = tripOn(r.date);
+      jobs.push({r, own, o: {date: r.date, description: desc, category: cat, person: last.person || "SINGLE", head: DESC_HEAD[desc] || LEARN.cat_head[cat] || "Food / Others",
+        country: r.country, currency: r.cur, payment: last.payment || "", remarks: "", trip_id: t ? t.id : null, amount_cents: amt.cents}});
+    } catch (e) { r.err = `Bill ${i + 1}: ${e.message}`; }
+  });
+  if (MANY.some(r => r.err)) { manyRows(); showErr(err, new Error("Nothing saved – please correct the bills marked in red")); return; }
+  const all = MANY.flatMap(r => r.pics), same = MANY.flatMap((r, i) => r.pics.some(p => p.dup || all.findIndex(q => samePic(q, p)) < all.indexOf(p)) ? [`Bill ${i + 1}`] : []);
+  if (same.length && !confirm(`⛔ SAME FILE on ${same.join(", ")} (see the red text).\n\nSave anyway?`)) return;
+  const dups = jobs.flatMap(({o}, i) => { const x = BILLS.find(b => !b.deleted && b.date === o.date && b.amount_cents === o.amount_cents && b.currency === o.currency) ||
+    jobs.slice(0, i).map(j => j.o).find(y => y.date === o.date && y.amount_cents === o.amount_cents && y.currency === o.currency);
+    return x ? [`Bill ${i + 1}: ${dmy(o.date)} ${fmt(o.amount_cents, o.currency)} = ${x.receipt_no || "another bill in this list"}`] : []; });
+  if (dups.length && !confirm(`Possible duplicates (same date and amount):\n${dups.join("\n")}\n\nSave anyway?`)) return;
+  if (jobs.some(j => j.o.date > today()) && !confirm("A date is in the future. Save anyway?")) return;
+  $("#mSave").disabled = true; const done = [];
+  try {
+    for (const j of jobs) {
+      $("#mSave").textContent = `Saving ${done.length + 1} of ${jobs.length}…`;
+      const b = await newBill(j.o, j.own, await storePhotos(j.r.pics)); await remember(j.o); done.push(b.receipt_no);
+    }
+  } catch (e) {   // e.g. phone storage full: the bills saved so far stay, the rest stays in the list
+    MANY = MANY.slice(done.length); await loadAll(); manyRows(); showErr(err, new Error(`${done.length} saved, then: ${e.message}`)); return;
+  }
+  await loadAll(); $("#sheet")._dirty = false; MANY = []; closeSheet(); render();
+  toast(`${done.length} bill${done.length === 1 ? "" : "s"} saved: ${done[0]}${done.length > 1 ? ` … ${done[done.length - 1]}` : ""}`);
 }
 
 // ---------------------------------------------------------------- trips
@@ -482,7 +636,7 @@ function renderAna() {
 async function renderExport() {
   const act = BILLS.filter(b => !b.deleted), m = today().slice(0, 7), le = await kvGet("lastexp", null);
   const f = act.length ? act[0].date : today(), to = act.length ? act[act.length - 1].date : today();
-  $("#main").innerHTML = `<div class="card"><b>Expense report (PDF)</b><div class="hint">Same company format as the PC: all 14 columns, totals, signature, trip-wise summary and every bill photo. On the PC: Bills → 📲 Import from phone adds these bills with their photos (importing the same bills again never makes duplicates).</div>
+  $("#main").innerHTML = `<div class="card"><b>Expense report (PDF)</b><div class="hint">Company expense-report format: all 14 expense columns, totals per currency, your signature, and every bill photo on the pages after the sheet.</div>
     ${le ? `<div class="s" id="xLast" style="margin-top:6px">Last PDF: ${dmy(le.from)} – ${dmy(le.to)} · ${le.bills} bills · made ${dmy(le.at.slice(0, 10))} ${le.at.slice(11, 16)}</div>` : ""}
     <label>Bills of</label><select id="xTrip"><option value="">All bills in the dates</option><option value="none">Only bills without trip</option>${TRIPS.map(t => `<option value="${t.id}">Trip ${esc(tripName(t))}</option>`).join("")}</select>
     <div class="row"><div><label>From</label><input type="date" id="xFrom" value="${m}-01"></div><div><label>To</label><input type="date" id="xTo" value="${today()}"></div></div>
@@ -492,7 +646,7 @@ async function renderExport() {
     <div id="xPrev" class="card" style="margin-top:10px;background:#f8f9fc"></div><div id="xRates"></div><div class="err" id="xErr"></div>
     <button class="b p" id="xGo" style="width:100%;margin-top:12px">📤 Create PDF and share</button>
     <button class="b" id="xGoX" style="width:100%;margin-top:8px">📊 Create Excel and share</button>
-    <div class="hint" style="margin-top:6px">Excel = same as the PC: expense sheet with From/To dashboard, Trips sheet, Receipts with photos. To bring bills to the PC use the PDF (📲 Import from phone).</div></div>`;
+    <div class="hint" style="margin-top:6px">Excel = the same expense sheet with live totals, plus a Receipts sheet with the bill photos.</div></div>`;
   const prev = () => {
     const rows = exportRows(), t = totals(rows), foreign = Object.keys(t).filter(c => c !== P.home_currency), typed = {};
     document.querySelectorAll("[data-rate]").forEach(i => typed[i.dataset.rate] = i.value);
@@ -534,7 +688,7 @@ async function doExport(kind = "pdf") {
   R.rows = [];
   for (const r of rows) {
     const t = tripById(r.trip_id), photos = [];
-    for (const id of r.photos) { const ph = await getK("photos", id); if (ph) photos.push({bytes: new Uint8Array(await ph.blob.arrayBuffer()), w: ph.w, h: ph.h}); }
+    for (const id of r.photos) { const ph = await getK("photos", id); if (ph) photos.push({bytes: new Uint8Array(await ph.blob.arrayBuffer()), w: ph.w, h: ph.h, kind: ph.kind || "image", name: ph.name || ""}); }
     R.rows.push({...r, trip_code: t ? t.code : null, trip_site: t ? t.site : null, trip_start: t ? t.start : null, trip_end: t ? t.end : null, photos,
                  conv_cents: conv ? (r.currency === home ? r.amount_cents : convCents(r.amount_cents, rates[r.currency])) : null});
   }
@@ -561,10 +715,21 @@ async function doExport(kind = "pdf") {
     file = new File([pdf], name, {type: "application/pdf"}); window.LAST_PDF = {name, bytes: pdf};
   }
   P.purpose = R.purpose; await kvSet("profile", P);
-  if (navigator.canShare && navigator.canShare({files: [file]})) { try { await navigator.share({files: [file], title: name}); return; } catch (e) { if (e.name === "AbortError") return; } }
-  const a = document.createElement("a"); a.href = URL.createObjectURL(file); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 10000);
-  toast(`${name} created`);
+  if (await giveFile(file)) toast(`${name} created`);
 }
+// hand a file to the user: Android app = saved in Downloads + share sheet; browsers = share sheet or download. false = user cancelled
+async function giveFile(file) {
+  if (window.AlpexAndroid) {   // the Android app (APK) passes the file in pieces to the phone
+    const bytes = new Uint8Array(await file.arrayBuffer()), id = AlpexAndroid.begin(file.name, file.type || "application/octet-stream");
+    for (let i = 0; i < bytes.length; i += 786432) { let s = ""; const part = bytes.subarray(i, i + 786432); for (let j = 0; j < part.length; j += 8192) s += String.fromCharCode.apply(null, part.subarray(j, j + 8192)); AlpexAndroid.chunk(id, btoa(s)); }
+    AlpexAndroid.end(id); return true;
+  }
+  if (navigator.canShare && navigator.canShare({files: [file]})) { try { await navigator.share({files: [file], title: file.name}); return true; } catch (e) { if (e.name === "AbortError") return false; } }
+  const a = document.createElement("a"); a.href = URL.createObjectURL(file); a.download = file.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  return true;
+}
+// Android Back button: close an open form first (asks if something was typed); true = handled
+window.alpexBack = () => { if (!$("#sheet").classList.contains("on")) return false; $("#shBack").click(); return true; };
 
 // ---------------------------------------------------------------- settings, backup / restore
 async function renderSet() {
@@ -572,11 +737,11 @@ async function renderSet() {
   const persisted = navigator.storage && navigator.storage.persisted ? await navigator.storage.persisted() : false;
   const standalone = window.navigator.standalone || matchMedia("(display-mode: standalone)").matches;
   $("#main").innerHTML = `<div class="card"><b>My details</b><div class="s">${esc(P.title)} ${esc(P.name)} · ${esc(P.position)}<br>${esc(P.email)} · numbers ${esc(rno(nextSeq()))} next</div><button class="b sm" id="sEdit" style="margin-top:8px">Edit details &amp; signature</button></div>
-    <div class="card"><b>Keep your data safe</b><div class="hint">Everything is stored only on this phone. ${standalone ? "" : (/Android/i.test(navigator.userAgent) ? "<b class='miss'>Install Alpex on the Home screen</b> (Chrome menu ⋮ → Install app / Add to Home screen) – the browser can clear website data of sites that are not installed. " : "<b class='miss'>Add Alpex to the Home Screen</b> (Share ⬆ → Add to Home Screen) – iPhone can clear website data that is not on the Home Screen. ")}Save a backup now and then (e.g. to OneDrive).</div>
+    <div class="card"><b>Keep your data safe</b><div class="hint">Everything is stored only on this phone. ${window.AlpexAndroid ? "Uninstalling the Alpex app deletes its data – save a backup first. " : standalone ? "" : (/Android/i.test(navigator.userAgent) ? "<b class='miss'>Install Alpex on the Home screen</b> (Chrome menu ⋮ → Install app / Add to Home screen) – the browser can clear website data of sites that are not installed. " : "<b class='miss'>Add Alpex to the Home Screen</b> (Share ⬆ → Add to Home Screen) – iPhone can clear website data that is not on the Home Screen. ")}Save a backup now and then (e.g. to OneDrive).</div>
       <div class="s" style="margin:6px 0">${BILLS.length} bills · ${TRIPS.length} trips${est ? ` · ${(est.usage / 1048576).toFixed(1)} MB used` : ""} · ${persisted ? "✔ storage protected" : "storage not protected yet"}</div>
       <div class="row"><button class="b" id="sBak">💾 Save backup</button><button class="b" id="sRes">♻ Restore backup</button></div><input type="file" id="sResF" accept=".json,application/json" style="display:none">
       <div class="hint" id="sMsg"></div></div>
-    <div class="card"><b>About</b><div class="hint">Alpex mobile – runs on the phone, works without internet. Bill numbers ${esc(P.id_prefix)}${esc(P.id_sep)}… continue from ${esc(rno(nextSeq()))}. If you also use Alpex on the PC, give the phone its own number range (e.g. start at 500) so numbers never repeat.</div></div>`;
+    <div class="card"><b>About</b><div class="hint">Alpex – works without internet; your data stays on this device. Bill numbers ${esc(P.id_prefix)}${esc(P.id_sep)}… continue from ${esc(rno(nextSeq()))}. Add bills on ONE device only; to work on another device (e.g. the PC), Save backup here and Restore it there.</div></div>`;
   if (!persisted && navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   $("#sEdit").onclick = () => {
     sheet("My details", profileHTML(P) + '<button class="b p" id="pSave" style="width:100%;margin-top:14px">Save</button>');
@@ -590,22 +755,22 @@ const b64 = async blob => new Promise(ok => { const r = new FileReader(); r.onlo
 async function backup() {
   const msg = t => { const e = $("#sMsg"); if (e) e.textContent = t; };
   msg("Preparing backup…");
-  const photos = []; for (const p of await getAll("photos")) photos.push({id: p.id, w: p.w, h: p.h, data: await b64(p.blob)});
+  const photos = []; for (const p of await getAll("photos")) photos.push({id: p.id, w: p.w, h: p.h, kind: p.kind, name: p.name, pages: p.pages, data: await b64(p.blob)});
   const kv = await new Promise((ok, bad) => { const o = {}, t = DBH.transaction("kv"), c = t.objectStore("kv").openCursor();   // EVERY setting (profile + signature, lists, trip codes, last PDF …)
     c.onsuccess = () => { const r = c.result; if (r) { o[r.key] = r.value; r.continue(); } }; t.oncomplete = () => ok(o); t.onerror = () => bad(t.error); });
   const data = JSON.stringify({app: "Alpex-mobile-backup", version: 2, saved: nowIso(), kv, bills: await getAll("bills"), trips: await getAll("trips"), photos});
   const name = `Alpex_backup_${today()}.json`, file = new File([data], name, {type: "application/json"});
   msg(`${BILLS.length} bills, ${TRIPS.length} trips, ${photos.length} photos – ${(data.length / 1048576).toFixed(1)} MB`);
-  if (navigator.canShare && navigator.canShare({files: [file]})) { try { await navigator.share({files: [file], title: name}); return; } catch (e) { if (e.name === "AbortError") return; } }
-  const a = document.createElement("a"); a.href = URL.createObjectURL(file); a.download = name; a.click();
+  await giveFile(file);
 }
 async function restore(f) {
+  PHASH = null;   // photo ids change with the backup
   let d; try { d = JSON.parse(await f.text()); } catch { throw new Error("This is not an Alpex backup file – nothing was changed"); }
   if (!d || d.app !== "Alpex-mobile-backup") throw new Error("This is not an Alpex backup file");
   if (!Array.isArray(d.bills) || !Array.isArray(d.trips) || !Array.isArray(d.photos) || !d.kv || !d.kv.profile) throw new Error("The backup file is incomplete – nothing was changed");
   if (!confirm(`Restore backup of ${d.saved.slice(0, 10)} (${d.bills.length} bills, ${d.trips.length} trips, ${d.photos.length} photos)?\nThe data now on this phone is REPLACED.`)) return;
   // 1) read and check EVERYTHING first – a broken file must never leave the phone half-empty
-  const photos = []; for (const p of d.photos) { const blob = await (await fetch(p.data)).blob(); if (!blob.size) throw new Error(`Photo ${p.id} in the backup is damaged – nothing was changed`); photos.push({id: p.id, w: p.w, h: p.h, blob}); }
+  const photos = []; for (const p of d.photos) { const blob = await (await fetch(p.data)).blob(); if (!blob.size) throw new Error(`Photo ${p.id} in the backup is damaged – nothing was changed`); photos.push(p.kind === "pdf" ? {id: p.id, kind: "pdf", name: p.name, pages: p.pages, blob} : {id: p.id, w: p.w, h: p.h, blob}); }
   const ids = new Set(photos.map(p => p.id)), lost = d.bills.filter(b => (b.photos || []).some(i => !ids.has(i)));
   if (lost.length) throw new Error(`${lost.length} bill(s) point to photos missing from the backup (e.g. ${lost[0].receipt_no}) – nothing was changed`);
   // 2) replace all data in ONE transaction: either everything is restored or nothing changes

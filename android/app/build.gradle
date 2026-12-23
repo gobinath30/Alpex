@@ -1,0 +1,34 @@
+plugins { id "com.android.application" }
+
+// Built online by GitHub (.github/workflows/build.yml). ALPEX_BUILD = build number: every new APK installs over the old one (data stays).
+def build = (System.getenv("ALPEX_BUILD") ?: "1") as int
+
+android {
+    namespace "com.alpex.app"
+    compileSdk 34
+    defaultConfig {
+        applicationId "com.alpex.app"
+        minSdk 24
+        targetSdk 34
+        versionCode build
+        versionName "1." + build
+    }
+    signingConfigs {
+        alpex {   // the same key for every build, so updates install over the old app
+            storeFile file("../alpex.p12")
+            storeType "pkcs12"
+            storePassword System.getenv("ALPEX_KS_PASS")
+            keyAlias "alpex"
+            keyPassword System.getenv("ALPEX_KS_PASS")
+        }
+    }
+    buildTypes {
+        release { minifyEnabled false; signingConfig signingConfigs.alpex }
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+}
+
+dependencies {
+    implementation "androidx.webkit:webkit:1.11.0"
+    implementation "androidx.core:core:1.13.1"
+}

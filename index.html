@@ -22,6 +22,7 @@ nav{position:fixed;left:0;right:0;bottom:0;z-index:6;background:#fff;border-top:
 nav button{flex:1;border:0;background:none;padding:8px 0 7px;font-size:11px;color:var(--mut);display:flex;flex-direction:column;align-items:center;gap:2px}
 nav button span{font-size:20px;line-height:1}nav button.on{color:var(--acc);font-weight:600}
 .fab{position:fixed;right:16px;bottom:calc(74px + env(safe-area-inset-bottom));z-index:7;width:58px;height:58px;border-radius:50%;border:0;background:var(--acc);color:#fff;font-size:30px;box-shadow:0 6px 18px rgba(11,87,208,.35)}
+.fab2{bottom:calc(142px + env(safe-area-inset-bottom));width:50px;height:50px;right:20px;font-size:22px;background:#fff;color:var(--acc);border:1px solid #d5dcea}
 .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px;margin-bottom:10px}
 .cards{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px}.cards .card{margin:0}
 .k{font-size:12px;color:var(--mut)}.v{font-size:20px;font-weight:700}.s{font-size:12px;color:var(--mut)}
@@ -51,6 +52,7 @@ button:disabled{opacity:.5}
 .err{color:var(--bad);font-size:13px;margin-top:8px;display:none}
 #toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(150px + env(safe-area-inset-bottom));background:#222;color:#fff;padding:10px 16px;border-radius:12px;font-size:14px;z-index:40;display:none;max-width:90%}
 #toast.bad{background:var(--bad)}
+@media (min-width:900px){main{max-width:860px;margin-left:auto;margin-right:auto}header,nav{padding-left:calc(50% - 430px);padding-right:calc(50% - 430px)}.sheet .top,.sheet .body{max-width:860px;margin-left:auto;margin-right:auto}}   /* PC browser: centred column instead of full width */
 .seg{display:flex;background:#e8e8ee;border-radius:10px;padding:3px;margin-bottom:10px}.seg button{flex:1;border:0;background:none;padding:7px;border-radius:8px;font-size:13px}.seg button.on{background:#fff;font-weight:600}
 .hb{display:flex;align-items:center;gap:8px;margin:6px 0;font-size:13px}.hb .l{width:42%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.hb .bar{flex:1;background:#eef0f5;border-radius:4px;height:14px}.hb .bar i{display:block;height:100%;background:#0b57d0;border-radius:4px}.hb .n{width:30%;text-align:right;font-weight:600}
 canvas.sig{width:100%;height:150px;border:1px dashed #b9b9c3;border-radius:10px;background:#fff;touch-action:none}
@@ -60,13 +62,13 @@ canvas.sig{width:100%;height:150px;border:1px dashed #b9b9c3;border-radius:10px;
 <body>
 <header><img src="logo.jpg" alt=""><b>Alpex</b><div class="who" id="who"></div></header>
 <main id="main"></main>
-<button class="fab" id="fab" style="display:none" aria-label="New bill">＋</button>
+<button class="fab" id="fab" style="display:none" aria-label="New bill">＋</button><button class="fab fab2" id="fabMany" style="display:none" aria-label="Many bills">📚</button>
 <nav id="nav" style="display:none">
   <button data-v="bills" class="on"><span>🧾</span>Bills</button><button data-v="trips"><span>🧳</span>Trips</button>
   <button data-v="ana"><span>📊</span>Analysis</button><button data-v="export"><span>📤</span>Export</button><button data-v="set"><span>⚙️</span>Settings</button>
 </nav>
 <div class="sheet" id="sheet"><div class="top"><button class="b sm" id="shBack">‹ Back</button><b id="shTitle"></b><span id="shAct"></span></div><div class="body" id="shBody"></div></div>
 <div id="toast"></div>
-<script src="metrics.js"></script><script src="data.js"></script><script src="pdf.js"></script><script src="xlsx.js"></script><script src="app.js"></script>
+<script src="pdf-lib.min.js"></script><script src="metrics.js"></script><script src="data.js"></script><script src="pdf.js"></script><script src="xlsx.js"></script><script src="app.js"></script>
 </body>
 </html>

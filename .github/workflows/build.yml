@@ -1,0 +1,79 @@
+# Builds the Alpex apps online after every upload: Alpex-Setup.exe (Windows) + Alpex.apk (Android).
+# Download: https://github.com/gobinath30/Alpex/releases/latest
+name: Build Alpex apps
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: write
+concurrency:
+  group: build
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Make Alpex.exe (Python inside)
+        run: |
+          pip install pyinstaller pypdf pillow reportlab openpyxl
+          pyinstaller --noconfirm --windowed --name Alpex --icon static/alpex.ico --add-data "static;static" --add-data "ocr.ps1;." --collect-data reportlab alpex_app.py
+      - name: Make Alpex-Setup.exe
+        env: { ALPEX_VERSION: "1.${{ github.run_number }}" }
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc installer.iss
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: Output/Alpex-Setup.exe }
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.9" }
+      - name: Put the phone app inside the APK
+        run: |
+          W=android/app/src/main/assets/www
+          mkdir -p $W android/app/src/main/res/mipmap
+          cp index.html app.js data.js pdf.js pdf-lib.min.js xlsx.js metrics.js logo.jpg icon-180.png icon-192.png icon-512.png manifest.webmanifest $W/
+          cp icon-192.png android/app/src/main/res/mipmap/ic_launcher.png
+      - name: Signing key (same for every build, so updates install over the old app)
+        env: { KS: "${{ secrets.ALPEX_KEYSTORE }}" }
+        run: |
+          if [ -z "$KS" ]; then echo "::error::Add the ALPEX_KEYSTORE secret (Settings - Secrets and variables - Actions)"; exit 1; fi
+          echo "$KS" | base64 -d > android/alpex.p12
+      - name: Make Alpex.apk
+        env: { ALPEX_BUILD: "${{ github.run_number }}", ALPEX_KS_PASS: alpex-signing }
+        run: |
+          gradle -p android assembleRelease --no-daemon
+          cp android/app/build/outputs/apk/release/app-release.apk Alpex.apk
+      - uses: actions/upload-artifact@v4
+        with: { name: android, path: Alpex.apk }
+
+  release:
+    needs: [windows, android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Alpex 1.${{ github.run_number }}
+          make_latest: true
+          body: |
+            **PC (Windows):** download Alpex-Setup.exe and double-click it. No admin rights needed. If Windows shows "Windows protected your PC": More info -> Run anyway.
+            **Android:** download Alpex.apk on the phone and open it. Allow "Install unknown apps" for the browser / Files app when asked.
+            **iPhone:** open https://gobinath30.github.io/Alpex/ in Safari -> Share -> Add to Home Screen.
+            Updating: install the new file over the old one - bills stay.
+          files: |
+            windows/Alpex-Setup.exe
+            android/Alpex.apk

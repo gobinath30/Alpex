@@ -1,6 +1,6 @@
 // Alpex mobile – offline: the app files are kept on the phone; data never leaves the phone.
-const V = "alpex-m-10";   // change on every app update so the phone stores the new files
-const FILES = ["./", "index.html", "app.js", "pdf.js", "xlsx.js","data.js", "metrics.js", "logo.jpg", "icon-180.png", "icon-192.png", "icon-512.png", "manifest.webmanifest"];
+const V = "alpex-m-13";   // change on every app update so the phone stores the new files
+const FILES = ["./", "index.html", "app.js", "pdf.js", "xlsx.js","data.js", "pdf-lib.min.js", "metrics.js", "logo.jpg", "icon-180.png", "icon-192.png", "icon-512.png", "manifest.webmanifest"];
 // store every app file on the phone, one by one (addAll refuses "./" + "index.html" as a duplicate in Chrome)
 self.addEventListener("install", e => {
   e.waitUntil((async () => {

@@ -236,7 +236,9 @@ async function buildXlsx(R) {
   for (const r of data) {
     xset(rs, row, 1, r.receipt_no, {sz: 12, b: 1});
     xset(rs, row, 2, `${dmyP(r.date)} | ${r.description} | ${fmt(r.amount_cents, r.currency)}` + (r.remarks ? ` | ${r.remarks}` : ""), {}); row++;
-    for (const ph of r.photos) { const sc = Math.min(420 / ph.w, 520 / ph.h); rs.imgs.push({...ph, row, col: 2, cx: ph.w * sc, cy: ph.h * sc}); row += Math.floor(ph.h * sc / 20) + 2; }
+    for (const ph of r.photos) {
+      if (ph.kind === "pdf") { xset(rs, row, 2, `PDF attachment: ${ph.name} (see PDF report)`, {sz: 9, col: "777777"}); row++; continue; }   // same as the PC
+      const sc = Math.min(420 / ph.w, 520 / ph.h); rs.imgs.push({...ph, row, col: 2, cx: ph.w * sc, cy: ph.h * sc}); row += Math.floor(ph.h * sc / 20) + 2; }
     row++;
   }
   // hidden machine-readable copy of the bills (same as the PC: Analysis → Team reads it exactly)
