@@ -148,71 +148,7 @@ async function boot() {
         $("#vReg").style.display = "none"; $("#regForm").innerHTML = ""; startMain();
       } catch (e) { showErr("#regErr", e); }
     };
-    $("#bRegJoin").onclick = () => renderSync($("#regSync"), true);
   } else startMain();
-  setInterval(syncPoll, 20000);
-}
-
-// ------------------------------------------------------------ sync between devices
-let SYREV = null;
-async function syncPoll() {   // another device's changes arrived -> refresh, but never while a form is open
-  try {
-    const r = await api("/api/sync/rev");
-    if (SYREV !== null && r.rev !== SYREV && S.profile && !document.querySelector(".modal.on")) { S = await api("/api/state"); fillTripFilter(); await load(); toast("☁ Changes from your other device were added"); }
-    if (SYREV === null || !document.querySelector(".modal.on")) SYREV = r.rev;
-  } catch (e) { /* server restarting */ }
-}
-const ago = iso => { if (!iso) return "never"; const s = Math.round((Date.now() - Date.parse(iso + "Z")) / 1000); return s < 60 ? `${s} s ago` : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} days ago`; };
-async function renderSync(host, isReg) {
-  host.innerHTML = '<span class="hint">Checking…</span>';
-  const st = await api("/api/sync"), peers = Object.entries(st.peers || {});
-  const peerTbl = peers.length ? `<table class="list" style="border:none;margin:8px 0"><thead><tr><th>Other device</th><th>Receipt numbers from</th><th class="num">Bills it made</th><th>Last seen</th></tr></thead><tbody>
-    ${peers.map(([id, p]) => `<tr><td>${esc(p.name)}</td><td>${p.block_start}</td><td class="num">${p.own_bills ?? ""}</td><td>${ago(p.written)}</td></tr>`).join("")}</tbody></table>` : "";
-  const fmtNo = n => S.profile ? `${S.profile.id_prefix}${S.profile.id_sep}${String(n).padStart(S.profile.id_digits, "0")}` : n;
-  if (st.on) {
-    host.innerHTML = `<div class="card" style="min-width:auto;border-color:${st.error ? "var(--bad)" : "var(--ok)"}">
-      <b>${st.error ? "⚠ Sync problem" : "✔ Sync is on"}</b> – this device: <b>${esc(st.device_name)}</b> · receipt numbers ${fmtNo(st.block_start)}${st.block_end ? " – " + fmtNo(st.block_end) : " onwards"}
-      <div class="hint">Last sync ${ago(st.last)} · checks every 30 s · folder: ${esc(st.folder)}</div>
-      ${st.error ? `<div class="miss">${esc(st.error)}</div>` : ""}
-      ${st.pending ? `<div class="hint">⏳ ${st.pending} item(s) waiting for OneDrive to finish downloading photos – they come automatically.</div>` : ""}
-      ${(st.conflicts || []).map(c => `<div class="miss">⚠ ${esc(c)}</div>`).join("")}
-      <div class="hint">Data on this device: ${esc(st.data_dir)}</div></div>${peerTbl || '<div class="hint" style="margin:6px 0">No other device yet. On the other device open Alpex and choose "Join through OneDrive".</div>'}
-      <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="sm pri" id="sNow">⟳ Sync now</button><button class="sm" id="sEdit">Change name / numbers</button><button class="sm dang" id="sOff">Turn sync off</button></div>`;
-    $("#sNow").onclick = async () => { $("#sNow").disabled = true; await api("/api/sync/now", {method: "POST", body: {}}); S = await api("/api/state"); await load(); renderSync(host, isReg); toast("Synced"); };
-    $("#sOff").onclick = async () => { if (!confirm("Turn sync off on this device?\nNothing is deleted. New bills stay here until you turn it on again.")) return; await api("/api/sync/disable", {method: "POST", body: {}}); renderSync(host, isReg); };
-    $("#sEdit").onclick = () => syncForm(host, st, isReg);
-    return;
-  }
-  syncForm(host, st, isReg);
-}
-function syncForm(host, st, isReg) {
-  const peers = Object.values(st.peers || {}), first = !peers.length;
-  const start = st.on ? st.block_start : (first ? 1 : st.suggest_block);
-  host.innerHTML = `<div class="hint" style="margin-bottom:8px">Your bills, photos, trips and signature are copied through your company OneDrive to your other devices (PC / laptop, later the iPhone app). Every device keeps its own copy and works without internet; changes meet in OneDrive. Nothing goes anywhere else.</div>
-    ${first ? `<div class="hint">No other device in this folder yet – <b>this device becomes the first</b> and brings its ${st.local_bills} bills.</div>`
-            : `<div class="hint"><b>Found in the folder:</b> ${peers.map(p => `${esc(p.name)} (numbers from ${p.block_start}, ${p.bills} bills)`).join(", ")}</div>`}
-    ${st.will_move && st.local_bills ? `<div class="hint" style="margin-top:6px">ℹ Your Alpex data will move from the OneDrive app folder to this device's own folder (a database shared through OneDrive gets damaged when two devices use it). It is copied and checked first; the old folder stays as a backup.</div>` : ""}
-    <div class="grid" style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px">
-      <div style="grid-column:1/3"><label>Sync folder in OneDrive</label><input id="sFolder" value="${esc(st.folder)}"></div>
-      <div><label>Name of this device</label><input id="sName" value="${esc(st.device_name)}" placeholder="e.g. Office PC"></div>
-      <div><label>Receipt numbers of this device start at</label><input id="sBlock" inputmode="numeric" value="${esc(start)}">
-        <div class="hint">${first ? "1 = keep counting as now." : "Each device has its own range so two devices never give the same number."}</div></div></div>
-    <div class="err" id="sErr"></div>
-    <div style="display:flex;gap:8px;margin-top:8px"><button class="sm pri" id="sOn">${st.on ? "Save" : isReg ? "☁ Join and copy my data here" : "☁ Turn sync on"}</button>${st.on ? '<button class="sm" id="sBack">Cancel</button>' : ""}</div>`;
-  if ($("#sBack")) $("#sBack").onclick = () => renderSync(host, isReg);
-  $("#sOn").onclick = async () => {
-    showErr("#sErr"); $("#sOn").disabled = true; $("#sOn").textContent = "Working… (first time copies all photos)";
-    try {
-      const r = await api("/api/sync/enable", {method: "POST", body: {folder: $("#sFolder").value, device_name: $("#sName").value, block_start: $("#sBlock").value}});
-      S = await api("/api/state");
-      if (r.moved) toast(`Data moved to this device (${r.moved.bills} bills, checked) – sync is on`); else toast("Sync is on");
-      if (isReg) {
-        if (!S.profile) { host.innerHTML = '<div class="hint">⏳ Joined. Waiting for OneDrive to bring your data… this page continues by itself.</div>'; const iv = setInterval(async () => { await api("/api/sync/now", {method: "POST", body: {}}); S = await api("/api/state"); if (S.profile) { clearInterval(iv); location.reload(); } }, 10000); return; }
-        location.reload(); return;
-      }
-      await load(); renderSync(host, isReg);
-    } catch (e) { showErr("#sErr", e); $("#sOn").disabled = false; $("#sOn").textContent = st.on ? "Save" : "☁ Turn sync on"; }
-  };
 }
 
 function startMain() {
@@ -1038,7 +974,7 @@ $("#bSettings").onclick = async () => {
   S = await api("/api/state");   // fresh "next number" (bills may have been saved from another window)
   showErr("#setErr"); const p = {...S.profile};
   p.id_next = S.next_seq || p.id_next;
-  getSet = profileForm($("#setForm"), p, false); renderCustom(); renderSync($("#syncBox"), false); $("#mSet").classList.add("on");
+  getSet = profileForm($("#setForm"), p, false); renderCustom(); $("#mSet").classList.add("on");
 };
 $("#bSetSave").onclick = async () => {
   showErr("#setErr");

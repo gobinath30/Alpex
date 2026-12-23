@@ -6,15 +6,8 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs, quote
 
 BASE = getattr(sys, "_MEIPASS", None) or os.path.dirname(os.path.abspath(__file__))   # _MEIPASS = inside the installed Alpex.exe
-# Data folder. The app folder lives in OneDrive, so once sync is on the data moves to this device's own local folder
-# (a database file shared through OneDrive by two devices gets damaged). The old folder then holds MOVED_TO_LOCAL.txt.
-OLD_DATA = os.environ.get("ALPEX_OLDDATA") or os.path.join(BASE, "data")
-LOCAL_DATA = os.environ.get("ALPEX_LOCALDATA") or os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "Alpex", "data")
-MOVED_MARK = "MOVED_TO_LOCAL.txt"
-def pick_data():
-    if os.environ.get("ALPEX_DATA"): return os.environ["ALPEX_DATA"]
-    if os.path.exists(os.path.join(LOCAL_DATA, "alpex.db")) or os.path.exists(os.path.join(OLD_DATA, MOVED_MARK)): return LOCAL_DATA
-    return OLD_DATA
+def pick_data():   # data folder: ALPEX_DATA (installed Alpex.exe) or .\data next to this file
+    return os.environ.get("ALPEX_DATA") or os.path.join(BASE, "data")
 EXPORTS = os.environ.get("ALPEX_EXPORTS") or os.path.join(BASE, "Exports"); STATIC = os.path.join(BASE, "static")
 PORT = int(os.environ.get("ALPEX_PORT", 8770))
 def set_data(d):
@@ -320,26 +313,10 @@ def max_seq(c):
     return c.execute("SELECT COALESCE(MAX(seq),0) m FROM expenses").fetchone()["m"]
 
 
-def seq_block():
-    """(start, end) of this device's receipt-number range when sync is on, else None. end = next device's start - 1 (None = open)."""
-    s = get_set("sync") or {}
-    if not s.get("device_id"): return None   # once a device has a range it keeps it, also while sync is switched off
-    start = int(s.get("block_start") or 1)
-    ends = [int(v["block_start"]) for k, v in (s.get("peers") or {}).items() if k != s.get("device_id") and int(v.get("block_start") or 0) > start]
-    return start, (min(ends) - 1 if ends else None)
-
-
 def next_seq(c, p):
-    b = seq_block()
-    if not b:   # bills imported from the phone keep the phone's numbers and do not push the PC's own numbering; used numbers are skipped
-        n = max(int(p["id_next"]), c.execute("SELECT COALESCE(MAX(seq),0) m FROM expenses WHERE dev IS NOT 'phone'").fetchone()["m"] + 1)
-        while c.execute("SELECT 1 FROM expenses WHERE seq=? OR upper(receipt_no)=upper(?)", (n, receipt_no(p, n))).fetchone(): n += 1   # typed 'gs-150' blocks GS-150 too
-        return n
-    start, end = b
-    m = c.execute("SELECT MAX(seq) m FROM expenses WHERE seq>=? AND (? IS NULL OR seq<=?)", (start, end, end)).fetchone()["m"]
-    n = m + 1 if m else start
-    if end is not None and n > end:
-        raise ValueError(f"This device's receipt numbers {start}–{end} are all used – give it a new start number in Settings → Sync")
+    # bills imported from the phone keep the phone's numbers and do not push the PC's own numbering; used numbers are skipped
+    n = max(int(p["id_next"]), c.execute("SELECT COALESCE(MAX(seq),0) m FROM expenses WHERE dev IS NOT 'phone'").fetchone()["m"] + 1)
+    while c.execute("SELECT 1 FROM expenses WHERE seq=? OR upper(receipt_no)=upper(?)", (n, receipt_no(p, n))).fetchone(): n += 1   # typed 'gs-150' blocks GS-150 too
     return n
 
 
@@ -575,8 +552,6 @@ def create_expense(body):
                                                                    e["country"], e["currency"], e["amount_cents"], e["payment"], e["remarks"], now, now,
                                                                    resolve_trip(c, e)))
         eid = cur.lastrowid
-        sy = get_set("sync") or {}
-        if sy.get("device_id"): c.execute("UPDATE expenses SET dev=? WHERE id=?", (sy["device_id"], eid))
         add_files(c, eid, rno, body.get("files"))
         if not own: p["id_next"] = seq + 1; put_set("profile", p, c)
         learn_and_remember(c, e)
@@ -1370,259 +1345,6 @@ def team_state():
     return {"rows": rows, "settings": get_set("team", {"limit": "32.14", "use_me": True, "group": [], "adv": {}})}
 
 
-# ---------------------------------------------------------------- sync between devices through a OneDrive folder
-# Plain files, so a PC or (later) the iPhone app can read/write them through OneDrive:
-#   <folder>/devices/<device_id>.json   full snapshot, written ONLY by that device (no two devices ever write the same file)
-#   <folder>/files/<name>               bill photos / PDFs / signature (unique names, never overwritten)
-# Every bill / trip / own list value has a global uid + mtime (UTC); the newer change wins. Deleted trips / list values leave a
-# tombstone (sync_dead). Bills are never hard-deleted (deleted flag). Each device has its own receipt-number range (block_start).
-SYNC_FMT = 1
-EXP_F = ["uid", "seq", "receipt_no", "date", "description", "category", "person", "head", "country", "currency", "amount_cents", "payment",
-         "remarks", "deleted", "created", "updated", "mtime", "dev"]
-TRIP_F = ["uid", "code", "site", "start", "end", "purpose", "created", "mtime"]
-SYNC = {"rev": 0, "last": None, "error": None, "conflicts": [], "pending": 0, "applied": 0, "_last_body": None}
-SYNC_LOCK = threading.Lock()
-
-
-def utcnow():
-    return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3]
-
-
-def default_sync_folder():
-    if os.environ.get("ALPEX_SYNC"): return os.environ["ALPEX_SYNC"]
-    od = os.environ.get("OneDriveCommercial") or os.environ.get("OneDrive") or os.path.expanduser("~")
-    return os.path.join(od, "Alpex Sync")
-
-
-def read_snaps(folder, own_id):
-    """all device snapshots in the folder -> (others, own, peers info)"""
-    dev = os.path.join(folder, "devices"); others, own, peers = [], None, {}
-    if not os.path.isdir(dev): return others, own, peers
-    for fn in sorted(os.listdir(dev)):
-        if not fn.endswith(".json"): continue
-        try:
-            with open(os.path.join(dev, fn), encoding="utf-8") as f: snap = json.load(f)
-        except Exception:
-            continue   # still being written / not downloaded yet -> next round
-        d = snap.get("device") or {}
-        if snap.get("app") != "Alpex-sync" or int(snap.get("format", 1)) > SYNC_FMT or not d.get("id"): continue
-        if d["id"] == own_id: own = snap; continue
-        ex = snap.get("expenses", [])
-        peers[d["id"]] = {"name": d.get("name", "?"), "block_start": int(d.get("block_start") or 0), "written": snap.get("written"),
-                          "bills": sum(1 for e in ex if not e.get("deleted")), "own_bills": sum(1 for e in ex if e.get("dev") == d["id"] and not e.get("deleted")),
-                          "kind": d.get("kind", "PC")}
-        others.append(snap)
-    return others, own, peers
-
-
-def sync_snapshot(c, s):
-    tid2uid = {r["id"]: r["uid"] for r in c.execute("SELECT id,uid FROM trips")}
-    trips = [{k: r[k] for k in TRIP_F} for r in c.execute("SELECT * FROM trips ORDER BY start, id")]
-    exps = []
-    for r in c.execute("SELECT * FROM expenses ORDER BY seq").fetchall():
-        d = {k: r[k] for k in EXP_F}; d["trip_uid"] = tid2uid.get(r["trip_id"])
-        d["attachments"] = [dict(a) for a in c.execute("SELECT file,orig_name,kind,pos FROM attachments WHERE expense_id=? ORDER BY pos,id", (r["id"],))]
-        exps.append(d)
-    p = dict(get_set("profile") or {}); p.pop("id_next", None); p.pop("purpose", None)
-    return {"app": "Alpex-sync", "format": SYNC_FMT, "device": {"id": s["device_id"], "name": s["device_name"], "block_start": int(s["block_start"]), "kind": "PC"},
-            "profile": p or None, "profile_mtime": get_set("profile_mtime", "") or ("1970-01-01T00:00:00.000" if p else ""),   # profile saved before sync existed
-            "trips": trips, "expenses": exps,
-            "lists": [dict(r) for r in c.execute("SELECT kind,value,mtime FROM lists WHERE custom=1 ORDER BY kind,value")],
-            "dead": [dict(r) for r in c.execute("SELECT uid,kind,mtime FROM sync_dead ORDER BY uid")]}
-
-
-def _dead(c, uid):
-    r = c.execute("SELECT mtime FROM sync_dead WHERE uid=?", (uid,)).fetchone()
-    return r["mtime"] if r else ""
-
-
-def _fetch(folder, fn, dest):
-    """make sure a synced file exists locally; False = not (yet) in the sync folder (OneDrive still downloading)"""
-    dst = os.path.join(dest, os.path.basename(fn))
-    if os.path.exists(dst): return True
-    src = os.path.join(folder, "files", os.path.basename(fn))
-    if not os.path.isfile(src): return False
-    shutil.copyfile(src, dst + ".part"); os.replace(dst + ".part", dst); return True
-
-
-def _next_trip_code(c, start):
-    pre = f"T-{start[2:4]}{start[5:7]}-"
-    ns = [int(r["code"][len(pre):]) for r in c.execute("SELECT code FROM trips WHERE code LIKE ?", (pre + "%",)) if r["code"][len(pre):].isdigit()]
-    return pre + str(max(ns, default=0) + 1)
-
-
-def sync_import(c, snap, folder, conflicts):
-    n = pending = 0; who = (snap.get("device") or {}).get("name", "other device")
-    for t in snap.get("trips", []):
-        if _dead(c, t["uid"]) >= t["mtime"]: continue
-        loc = c.execute("SELECT id,mtime FROM trips WHERE uid=?", (t["uid"],)).fetchone()
-        if loc and loc["mtime"] >= t["mtime"]: continue
-        code, renamed = t["code"], False
-        clash = c.execute("SELECT id,uid,start FROM trips WHERE code=? AND uid<>?", (code, t["uid"])).fetchone()
-        if clash:   # same trip code made on two devices: smaller uid keeps it, the other gets the next free code (same rule everywhere)
-            if t["uid"] < clash["uid"]: c.execute("UPDATE trips SET code=? WHERE id=?", (_next_trip_code(c, clash["start"]), clash["id"]))
-            else: code = _next_trip_code(c, t["start"]); renamed = True
-        v = (code, t["site"], t["start"], t["end"], t.get("purpose") or "", t.get("created"), t["mtime"])
-        if loc: c.execute('UPDATE trips SET code=?,site=?,start=?,"end"=?,purpose=?,created=?,mtime=? WHERE id=?', v + (loc["id"],))
-        else: c.execute('INSERT INTO trips(code,site,start,"end",purpose,created,mtime,uid) VALUES(?,?,?,?,?,?,?,?)', v + (t["uid"],))
-        if renamed: c.execute("UPDATE trips SET mtime=? WHERE uid=?", (utcnow(), t["uid"]))
-        n += 1
-    uid2tid = {r["uid"]: r["id"] for r in c.execute("SELECT id,uid FROM trips")}
-    F = ["date", "description", "category", "person", "head", "country", "currency", "amount_cents", "payment", "remarks", "deleted", "created", "updated", "dev"]
-    for e in snap.get("expenses", []):
-        loc = c.execute("SELECT id,mtime FROM expenses WHERE uid=?", (e["uid"],)).fetchone()
-        if loc and loc["mtime"] >= e["mtime"]: continue
-        if not all(_fetch(folder, a["file"], REC) for a in e.get("attachments", [])): pending += 1; continue
-        vals = [e.get(k) for k in F] + [uid2tid.get(e.get("trip_uid"))]
-        if loc:
-            eid = loc["id"]
-            c.execute(f"UPDATE expenses SET {','.join(k + '=?' for k in F)},trip_id=?,mtime='' WHERE id=?", vals + [eid])
-        else:
-            clash = c.execute("SELECT receipt_no FROM expenses WHERE seq=? OR receipt_no=?", (e["seq"], e["receipt_no"])).fetchone()
-            if clash:
-                conflicts.append(f"{e['receipt_no']} from {who} was not taken: this device already has {clash['receipt_no']} with that number"); continue
-            eid = c.execute(f"INSERT INTO expenses(seq,receipt_no,{','.join(F)},trip_id,uid,mtime) VALUES({','.join('?' * (len(F) + 5))})",
-                            [e["seq"], e["receipt_no"]] + vals + [e["uid"], ""]).lastrowid
-        c.execute("DELETE FROM attachments WHERE expense_id=?", (eid,))
-        for a in e.get("attachments", []):
-            c.execute("INSERT INTO attachments(expense_id,file,orig_name,kind,pos) VALUES(?,?,?,?,?)", (eid, os.path.basename(a["file"]), a.get("orig_name"), a.get("kind"), a.get("pos", 0)))
-        c.execute("UPDATE expenses SET mtime=? WHERE id=?", (e["mtime"], eid))
-        n += 1
-    for l in snap.get("lists", []):
-        if _dead(c, f"list|{l['kind']}|{l['value']}") >= (l.get("mtime") or ""): continue
-        n += c.execute("INSERT OR IGNORE INTO lists(kind,value,custom,mtime) VALUES(?,?,1,?)", (l["kind"], l["value"], l.get("mtime"))).rowcount
-    for d in snap.get("dead", []):
-        if _dead(c, d["uid"]) >= d["mtime"]: continue
-        if d["kind"] == "trip":
-            t = c.execute("SELECT id,mtime FROM trips WHERE uid=?", (d["uid"],)).fetchone()
-            if t and t["mtime"] <= d["mtime"]:   # changed here after the delete there -> keep it
-                c.execute("UPDATE expenses SET trip_id=NULL WHERE trip_id=?", (t["id"],)); c.execute("DELETE FROM trips WHERE id=?", (t["id"],)); n += 1
-        elif d["kind"] == "list":
-            _, kind, value = d["uid"].split("|", 2)
-            l = c.execute("SELECT mtime FROM lists WHERE kind=? AND value=? AND custom=1", (kind, value)).fetchone()
-            if l and (l["mtime"] or "") <= d["mtime"]: c.execute("DELETE FROM lists WHERE kind=? AND value=? AND custom=1", (kind, value)); n += 1
-        c.execute("INSERT OR REPLACE INTO sync_dead(uid,kind,mtime) VALUES(?,?,?)", (d["uid"], d["kind"], d["mtime"]))
-    rp, rm = snap.get("profile"), snap.get("profile_mtime") or ""
-    if rp and rm > (get_set("profile_mtime", "") or ""):
-        if not rp.get("signature") or _fetch(folder, rp["signature"], DATA):
-            old = get_set("profile") or {}
-            newp = {**old, **rp, "id_next": old.get("id_next", 1), "purpose": old.get("purpose", "")}
-            put_set("profile", newp, c); put_set("profile_mtime", rm, c); n += 1
-        else: pending += 1
-    return n, pending
-
-
-def sync_once():
-    s = get_set("sync") or {}
-    if not s.get("on") or not SYNC_LOCK.acquire(blocking=False): return
-    try:
-        folder = s["folder"]
-        if not os.path.isdir(folder): raise ValueError(f"Sync folder not found: {folder} – is OneDrive running and signed in?")
-        dev, fil = os.path.join(folder, "devices"), os.path.join(folder, "files")
-        os.makedirs(dev, exist_ok=True); os.makedirs(fil, exist_ok=True)
-        others, _, peers = read_snaps(folder, s["device_id"]); conflicts, applied, pending = [], 0, 0
-        with LOCK, db() as c:
-            for snap in others:
-                a, p = sync_import(c, snap, folder, conflicts); applied += a; pending += p
-            s2 = get_set("sync") or s; s2["peers"] = peers; put_set("sync", s2, c)
-        with db() as c: snap = sync_snapshot(c, s2)
-        need = {a["file"] for e in snap["expenses"] for a in e["attachments"]}   # files first, then the snapshot that points to them
-        if snap["profile"] and snap["profile"].get("signature"): need.add(snap["profile"]["signature"])
-        have = set(os.listdir(fil))
-        for fn in sorted(need - have):
-            src = os.path.join(DATA if fn.startswith("signature") else REC, fn)
-            if os.path.isfile(src): shutil.copyfile(src, os.path.join(fil, fn + ".part")); os.replace(os.path.join(fil, fn + ".part"), os.path.join(fil, fn))
-        body = json.dumps(snap, ensure_ascii=False, sort_keys=True); own = os.path.join(dev, s["device_id"] + ".json")
-        if body != SYNC["_last_body"] or not os.path.exists(own):
-            snap["written"] = utcnow()
-            with open(own + ".part", "w", encoding="utf-8") as f: json.dump(snap, f, ensure_ascii=False)
-            os.replace(own + ".part", own); SYNC["_last_body"] = body
-        SYNC.update(last=utcnow(), error=None, conflicts=conflicts, pending=pending)
-        if applied: SYNC["rev"] += 1; SYNC["applied"] += applied
-    except Exception as e:
-        SYNC.update(error=str(e), last=utcnow())
-    finally:
-        SYNC_LOCK.release()
-
-
-def sync_loop():
-    while True:
-        try: sync_once()
-        except Exception: pass
-        threading.Event().wait(30)
-
-
-def sync_status():
-    s = get_set("sync") or {}; folder = s.get("folder") or default_sync_folder()
-    peers = s.get("peers") or {} if s.get("on") else read_snaps(folder, s.get("device_id"))[2]
-    with db() as c: n = c.execute("SELECT COUNT(*) n FROM expenses").fetchone()["n"]; ms = max_seq(c)
-    top = max([ms] + [v["block_start"] for v in peers.values()])
-    blk = seq_block()
-    return {"on": bool(s.get("on")), "folder": folder, "default_folder": default_sync_folder(), "folder_exists": os.path.isdir(folder),
-            "device_id": s.get("device_id"), "device_name": s.get("device_name") or os.environ.get("COMPUTERNAME", "PC"),
-            "block_start": s.get("block_start"), "block_end": blk[1] if blk else None, "suggest_block": 1 if not peers else (top // 500 + 1) * 500,
-            "peers": peers, "local_bills": n, "data_dir": DATA, "will_move": DATA == OLD_DATA and not os.environ.get("ALPEX_DATA"),
-            "last": SYNC["last"], "error": SYNC["error"], "conflicts": SYNC["conflicts"], "pending": SYNC["pending"], "rev": SYNC["rev"]}
-
-
-def move_to_local():
-    """copy the data out of the OneDrive app folder to this device's own folder, verify, then mark the old folder as moved (kept as backup)"""
-    ldb = os.path.join(LOCAL_DATA, "alpex.db")
-    if os.path.exists(ldb): raise ValueError(f"{LOCAL_DATA} already holds Alpex data – not overwriting it")
-    os.makedirs(LOCAL_DATA, exist_ok=True)
-    q = "SELECT COUNT(*), COALESCE(SUM(amount_cents),0), COALESCE(MAX(seq),0) FROM expenses"
-    with LOCK:
-        src, dst = sqlite3.connect(DB), sqlite3.connect(ldb)
-        try: src.backup(dst); a, b = src.execute(q).fetchone(), dst.execute(q).fetchone()
-        finally: src.close(); dst.close()
-        shutil.copytree(OLD_DATA, LOCAL_DATA, dirs_exist_ok=True, ignore=shutil.ignore_patterns("alpex.db", "alpex.db-*", MOVED_MARK, "*.part"))
-        missing = [f for f in os.listdir(os.path.join(OLD_DATA, "receipts")) if not os.path.exists(os.path.join(LOCAL_DATA, "receipts", f))]
-        if a != b or missing:
-            os.remove(ldb); raise ValueError(f"Copy check failed ({a} vs {b}, {len(missing)} files missing) – nothing was changed")
-        with open(os.path.join(OLD_DATA, MOVED_MARK), "w", encoding="utf-8") as f:
-            f.write(f"Alpex data was moved on {dt.datetime.now():%d-%m-%Y %H:%M} to this device's own folder:\n{LOCAL_DATA}\n"
-                    "(sync between devices is on). This folder is only a backup now.\n")
-        set_data(LOCAL_DATA)
-    return {"from": OLD_DATA, "to": LOCAL_DATA, "bills": a[0]}
-
-
-def sync_enable(b):
-    folder = (b.get("folder") or default_sync_folder()).strip().rstrip("\\/")
-    name = re.sub(r"\s+", " ", (b.get("device_name") or os.environ.get("COMPUTERNAME") or "PC")).strip()[:40]
-    parent = os.path.dirname(folder)
-    if not parent or not os.path.isdir(parent): raise ValueError(f"Folder not found: {parent or folder}")
-    try: start = int(str(b.get("block_start") or "").strip() or 0)
-    except ValueError: raise ValueError("Start number must be a whole number")
-    s = get_set("sync") or {}
-    did = s.get("device_id") or (re.sub(r"[^A-Za-z0-9]", "", name)[:12] or "PC") + "-" + uuid.uuid4().hex[:6]
-    others, own, peers = read_snaps(folder, did)
-    with db() as c: local = c.execute("SELECT uid,seq,dev FROM expenses").fetchall()
-    if peers:
-        known = {e["uid"] for sn in others + ([own] if own else []) for e in sn.get("expenses", [])}
-        foreign = [r for r in local if r["dev"] != did and r["uid"] not in known]
-        if foreign:
-            raise ValueError(f"This device has {len(foreign)} bills that are not in the sync folder, and other devices already use the folder. "
-                             "Only the first device can bring its existing bills – start this device empty.")
-        if start < 1: raise ValueError("Give this device a start number for its receipts")
-        starts = {k: v["block_start"] for k, v in peers.items()}
-        if start in starts.values(): raise ValueError(f"Another device already starts at {start}")
-        nxt = min([x for x in starts.values() if x > start], default=None)
-        used = {e["seq"] for sn in others for e in sn.get("expenses", []) if e.get("dev") != did}
-        clash = sorted(q for q in used if q >= start and (nxt is None or q < nxt))
-        if clash: raise ValueError(f"Numbers from {start} are already used by another device (e.g. {clash[0]}) – choose a higher start")
-    else:
-        start = start or 1
-    os.makedirs(folder, exist_ok=True)
-    moved = move_to_local() if DATA == OLD_DATA and not os.environ.get("ALPEX_DATA") else None
-    with LOCK, db() as c:
-        if not peers: c.execute("UPDATE expenses SET dev=? WHERE dev IS NULL", (did,))
-        put_set("sync", {"on": True, "folder": folder, "device_id": did, "device_name": name, "block_start": start, "peers": peers}, c)
-    SYNC["_last_body"] = None
-    sync_once()
-    st = sync_status(); st["moved"] = moved
-    return st
-
-
 # ---------------------------------------------------------------- HTTP
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -1666,8 +1388,6 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, rows(q.get("from"), q.get("to"), int(q.get("deleted", 0)), q.get("q"), q.get("trip") or None))
         if path == "/api/trips": return self.send(200, trips_list())
         if path == "/api/team": return self.send(200, team_state())
-        if path == "/api/sync": return self.send(200, sync_status())
-        if path == "/api/sync/rev": return self.send(200, {"rev": SYNC["rev"], "error": SYNC["error"], "last": SYNC["last"]})
         if path.startswith("/file/"):
             fn = os.path.basename(path[6:]); base = DATA if fn.startswith("signature") else REC
             fp = os.path.join(base, fn)
@@ -1704,8 +1424,7 @@ class H(BaseHTTPRequestHandler):
             with LOCK, db() as c:
                 ms = max_seq(c)
                 nx = int(b.get("id_next", old.get("id_next", 1)) or 1)
-                if seq_block(): nx = int(old.get("id_next", nx) or nx)   # sync on: numbers come from this device's range (Settings → Sync)
-                elif nx <= ms: raise ValueError(f"Next number must be higher than {ms} (already used)")
+                if nx <= ms: raise ValueError(f"Next number must be higher than {ms} (already used)")
                 p["id_next"] = nx
                 p["signature"] = old.get("signature")
                 if b.get("signature"):
@@ -1716,7 +1435,7 @@ class H(BaseHTTPRequestHandler):
                     if bbox: im = im.crop(bbox)
                     fn = f"signature_{uuid.uuid4().hex[:6]}.png"; im.save(os.path.join(DATA, fn)); p["signature"] = fn
                 if path == "/api/register" and not p["signature"]: raise ValueError("Signature is required")
-                put_set("profile", p, c); put_set("profile_mtime", utcnow(), c)
+                put_set("profile", p, c)
             return self.send(200, state())
         if path == "/api/expenses": return self.send(200, create_expense(b))
         if path == "/api/trips": return self.send(200, save_trip(b))
@@ -1725,11 +1444,6 @@ class H(BaseHTTPRequestHandler):
         if path == "/api/detect": return self.send(200, detect_bill(b))
         if path == "/api/filedup":   # is this exact file already saved on another bill?
             with LOCK, db() as c: return self.send(200, file_dups(c, file_hash(b["data"]), b.get("eid")))
-        if path == "/api/sync/enable": return self.send(200, sync_enable(b))
-        if path == "/api/sync/now":
-            sync_once(); return self.send(200, sync_status())
-        if path == "/api/sync/disable":
-            s = get_set("sync") or {}; s["on"] = False; put_set("sync", s); return self.send(200, sync_status())
         if path == "/api/team/settings":
             s = get_set("team", {}); s.update({k: b[k] for k in ("limit", "use_me", "group", "adv") if k in b}); put_set("team", s)
             return self.send(200, team_state())
@@ -1777,7 +1491,6 @@ class H(BaseHTTPRequestHandler):
 
 def main():
     init_db()
-    threading.Thread(target=sync_loop, daemon=True).start()   # does nothing until sync is turned on
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), H)
     print(f"Alpex running on http://127.0.0.1:{PORT}")
     if "--open" in sys.argv: webbrowser.open(f"http://127.0.0.1:{PORT}")
