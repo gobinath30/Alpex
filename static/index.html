@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Alpex – Expense sheet</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="/static/alpex.ico">
+<style>
+:root{--ink:#1d1d1f;--mut:#6e6e73;--line:#e3e3e8;--bg:#f5f5f7;--card:#fff;--acc:#0b57d0;--acc2:#e8f0fe;--ok:#137333;--bad:#c5221f;--warn:#fff4d6}
+*{box-sizing:border-box}body{margin:0;font:14px/1.45 "Segoe UI",Arial,sans-serif;color:var(--ink);background:var(--bg)}
+header{display:flex;align-items:center;gap:14px;padding:10px 22px;background:#fff;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
+header img{height:22px}header .brand{font-size:20px;font-weight:700;letter-spacing:.5px}header .who{color:var(--mut);margin-left:6px}
+header .sp{flex:1}
+button{font:inherit;border:1px solid var(--line);background:#fff;border-radius:8px;padding:7px 14px;cursor:pointer}
+button:hover{background:#f0f0f3}button.pri{background:var(--acc);color:#fff;border-color:var(--acc)}button.pri:hover{background:#0a4ab3}
+button.dang{color:var(--bad)}button.sm{padding:3px 9px;font-size:12px}button:disabled{opacity:.5;cursor:default}
+main{padding:18px 22px;max-width:1500px;margin:auto}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin-bottom:14px}
+label{display:block;font-size:12px;color:var(--mut);margin-bottom:3px}
+input,select,textarea{font:inherit;padding:7px 9px;border:1px solid #c9c9cf;border-radius:7px;background:#fff;width:100%}
+input:focus,select:focus,textarea:focus{outline:2px solid var(--acc2);border-color:var(--acc)}
+.cards{display:flex;flex-wrap:wrap;gap:12px;margin-bottom:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 16px;min-width:170px}
+.card .k{font-size:12px;color:var(--mut)}.card .v{font-size:22px;font-weight:700}.card .s{font-size:12px;color:var(--mut)}
+table.list{width:100%;border-collapse:collapse;background:#fff;border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.list th{background:#262626;color:#fff;font-weight:600;font-size:12px;text-align:left;padding:8px}
+.list td{border-top:1px solid var(--line);padding:7px 8px;vertical-align:middle}
+.list tr:hover td{background:#fafafa}.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.list tfoot td{background:#eee;font-weight:700}
+.list tr.flt th{background:#f0f0f3;padding:4px 5px;position:sticky;top:0}.flt input,.flt select{padding:3px 5px;font-size:12px;font-weight:400;min-width:60px}
+.thumbs img{height:34px;width:34px;object-fit:cover;border-radius:5px;border:1px solid var(--line);margin-right:3px;cursor:zoom-in}
+.pdfb{display:inline-block;height:34px;line-height:34px;padding:0 6px;border:1px solid var(--line);border-radius:5px;font-size:11px;color:var(--bad);cursor:pointer}
+.miss{color:var(--bad);font-size:12px}
+.rno{font-weight:700;white-space:nowrap}
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.35);display:none;align-items:flex-start;justify-content:center;z-index:20;overflow:auto;padding:30px 10px}
+.modal.on{display:flex}#mTrip{z-index:30}.box{background:#fff;border-radius:14px;width:min(860px,100%);padding:20px 24px;box-shadow:0 10px 40px rgba(0,0,0,.2)}
+.box h2{margin:0 0 4px;font-size:19px}.box .sub{color:var(--mut);margin-bottom:14px}
+.grid{display:grid;grid-template-columns:repeat(12,1fr);gap:12px}
+.c3{grid-column:span 3}.c4{grid-column:span 4}.c6{grid-column:span 6}.c8{grid-column:span 8}.c12{grid-column:span 12}
+@media(max-width:700px){.c3,.c4,.c6,.c8{grid-column:span 12}}
+.acts{display:flex;gap:8px;justify-content:flex-end;margin-top:18px}
+.drop{border:2px dashed #c9c9cf;border-radius:12px;padding:16px;text-align:center;color:var(--mut);cursor:pointer}
+.drop.hot{border-color:var(--acc);background:var(--acc2)}
+.prev{display:flex;flex-wrap:wrap;gap:10px;margin-top:10px}
+.prev div{position:relative}.prev img{height:110px;border-radius:8px;border:1px solid var(--line)}
+.prev .pdf{height:110px;width:90px;display:flex;align-items:center;justify-content:center;border:1px solid var(--line);border-radius:8px;font-size:12px;color:var(--bad);text-align:center;padding:4px}
+.prev button{position:absolute;top:4px;right:4px;padding:0 7px;border-radius:50%;background:#fff}
+.prev img.pv{height:auto;max-height:420px;max-width:100%;cursor:zoom-in}.prev iframe{width:420px;max-width:100%;height:520px;border:1px solid var(--line);border-radius:8px}
+.hint{font-size:12px;color:var(--mut);margin-top:3px}.autofill{background:#fff6c4 !important;outline:2px solid #e8c200}.big{font-size:15px;font-weight:600;color:var(--ok)}
+.combo{display:flex;gap:6px}.combo input{flex:1}
+.idbadge{display:inline-block;background:var(--acc2);color:var(--acc);font-weight:700;padding:3px 10px;border-radius:20px}
+.pad{border:1px solid #c9c9cf;border-radius:8px;background:#fff;touch-action:none;width:100%;height:160px;cursor:crosshair}
+#toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#1d1d1f;color:#fff;padding:10px 18px;border-radius:10px;display:none;z-index:50;max-width:90%}
+#toast.bad{background:var(--bad)}
+.reg{max-width:860px;margin:30px auto;background:#fff;border-radius:16px;padding:26px 30px;border:1px solid var(--line)}
+.opt{display:flex;gap:10px;flex-wrap:wrap}.opt label{border:1px solid var(--line);border-radius:10px;padding:8px 12px;color:var(--ink);font-size:14px;cursor:pointer;margin:0}
+.opt input{width:auto;margin-right:6px}
+.err{background:#fce8e6;color:var(--bad);padding:8px 12px;border-radius:8px;margin-top:12px;display:none}
+.rate{display:flex;align-items:center;gap:8px;margin-top:6px}.rate input{width:140px}
+.empty{padding:40px;text-align:center;color:var(--mut)}
+.tag{font-size:11px;background:#f0f0f3;border-radius:5px;padding:1px 6px;color:var(--mut)}
+.tabs{display:flex;gap:4px;margin-left:18px}.tabs button{border:none;background:none;border-radius:8px;color:var(--mut);font-weight:600}
+.tabs button.on{background:var(--acc2);color:var(--acc)}
+.trip{font-size:11px;background:#e6f4ea;color:var(--ok);border-radius:5px;padding:1px 6px;white-space:nowrap}
+.panels{display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:14px}
+.panel{background:#fff;border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.panel h3{margin:0 0 10px;font-size:14px}.panel .note{font-size:12px;color:var(--mut);margin-top:6px}
+.hb{display:grid;grid-template-columns:minmax(110px,32%) 1fr auto;gap:6px 10px;align-items:center;font-size:13px}
+.hb .lb{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.hb .tr{height:14px;background:#f0f0f3;border-radius:4px;position:relative}
+.hb .fl{position:absolute;left:0;top:0;bottom:0;background:#0b57d0;border-radius:0 4px 4px 0;min-width:2px}
+.hb .vl{font-variant-numeric:tabular-nums;white-space:nowrap;text-align:right}.hb .row{display:contents;cursor:default}
+.hb .row:hover .fl{background:#0842a0}.hb .row:hover .lb{font-weight:600}
+</style>
+</head>
+<body>
+<header>
+  <img src="/static/logo.png" alt=""><span class="brand">Alpex</span><span class="who" id="who"></span>
+  <span class="tabs" id="tabs" style="display:none"><button data-v="bills" class="on">Bills</button><button data-v="trips">Trips</button><button data-v="ana">Analysis</button></span>
+  <span class="sp"></span>
+  <button id="bNewTrip" style="display:none">＋ New trip</button>
+  <button class="pri" id="bNew" style="display:none">＋ New bill</button>
+  <button id="bBatch" style="display:none" title="Many bills at once: PDFs/photos, amount read automatically">📚 Many bills</button><input type="file" id="bBatchF" multiple accept=".pdf,application/pdf,image/*" style="display:none">
+  <button id="bPhone" style="display:none" title="Add the bills (with photos) from a PDF made by Alpex on the iPhone">📲 Import from phone</button><input type="file" id="bPhoneF" accept=".pdf,application/pdf" style="display:none">
+  <button id="bExport" style="display:none">⤓ Export</button>
+  <button id="bSettings" style="display:none">⚙ Settings</button>
+</header>
+
+<!-- registration -->
+<div class="reg" id="vReg" style="display:none">
+  <h2 style="margin-top:0">Welcome to Alpex – register once</h2>
+  <div class="sub">These details go on every expense report. You can change them later in Settings.</div>
+  <div class="panel" style="margin:0 0 16px;background:#f5f8ff"><b>Already use Alpex on another device?</b> <span class="hint">Don't register again – join through OneDrive and all your bills, trips and your signature come here.</span>
+    <div id="regSync" style="margin-top:8px"><button class="sm pri" id="bRegJoin">☁ Join through OneDrive</button></div></div>
+  <div id="regForm"></div>
+  <div class="err" id="regErr"></div>
+  <div class="acts"><button class="pri" id="bRegister">Register</button></div>
+</div>
+
+<!-- main -->
+<main id="vMain" style="display:none">
+  <div class="bar">
+    <div><label>From</label><input type="date" id="fFrom"></div>
+    <div><label>To</label><input type="date" id="fTo"></div>
+    <div><label>&nbsp;</label>
+      <button class="sm" data-p="month">This month</button> <button class="sm" data-p="last">Last month</button>
+      <button class="sm" data-p="year">This year</button> <button class="sm" data-p="all">All</button></div>
+    <div><label>Trip</label><select id="fTrip" style="min-width:170px"></select></div>
+    <div style="flex:1;min-width:180px"><label>Search</label><input id="fQ" placeholder="Receipt no, description, remarks…"></div>
+    <div><label>&nbsp;</label><label style="color:var(--ink);font-size:13px"><input type="checkbox" id="fDel" style="width:auto"> Show deleted</label></div>
+  </div>
+  <div id="pBills"><div class="cards" id="cards"></div><div id="tbl"></div></div>
+  <div id="pTrips" style="display:none"></div>
+  <div id="pAna" style="display:none"></div>
+</main>
+
+<!-- trip modal -->
+<div class="modal" id="mTrip"><div class="box" style="width:min(620px,100%)">
+  <h2 id="tripTitle">New trip</h2><div class="sub">HQ → site and back. Bills dated inside the trip join it automatically (bills already in another trip are not moved).</div>
+  <div class="grid">
+    <div class="c12"><label>Site / destination *</label><div id="tSite"></div></div>
+    <div class="c6"><label>From (leave HQ) *</label><input type="date" id="tStart"></div>
+    <div class="c6"><label>To (back at HQ)</label><input type="date" id="tEnd">
+      <label style="display:flex;gap:6px;align-items:center;margin-top:6px;font-weight:normal"><input type="checkbox" id="tOpen" style="width:auto"> Still on the trip – end date not known yet</label></div>
+    <div class="c12"><label>Purpose / work done</label><input id="tPurpose" placeholder="e.g. Stack replacement 101008910, commissioning…"></div>
+  </div>
+  <div class="err" id="tripErr"></div>
+  <div class="acts"><button class="dang" id="bTripDel" style="margin-right:auto">Delete trip</button><button id="bTripCancel">Cancel</button><button class="pri" id="bTripSave">Save trip</button></div>
+</div></div>
+
+<!-- bill modal -->
+<div class="modal" id="mBatch"><div class="box" style="max-width:1200px;width:96vw">
+  <h3>Many bills – <span id="bxCount"></span></h3>
+  <div class="hint">Amount and date are read from each bill – check them against the preview. Choose description and identifier. One file = one bill (all its pages are kept).</div>
+  <div id="bxList" style="max-height:70vh;overflow:auto"></div>
+  <div class="err" id="bxErr"></div>
+  <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:10px"><button id="bxAdd">＋ Add files</button><button id="bxCancel">Cancel</button><button class="pri" id="bxSave">Save all</button></div>
+</div></div>
+<div class="modal" id="mBill"><div class="box">
+  <h2 id="billTitle">New bill</h2>
+  <div class="sub" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">Receipt / bill number <input id="billNo" style="width:200px;font-weight:700"> <span class="hint" id="billNoNote"></span></div>
+  <div class="grid">
+    <div class="c3"><label>Date *</label><input type="date" id="eDate"></div>
+    <div class="c4"><label>Trip</label><select id="eTrip"></select><div class="hint" id="eTripHint"></div></div>
+    <div class="c5" style="grid-column:span 5"><label>Full description *</label><div id="eDesc"></div></div>
+    <div class="c3"><label>Identifier (category)</label><div id="eCat"></div></div>
+    <div class="c3"><label>Person</label><div id="ePerson"></div></div>
+    <div class="c6"><label>Expense column *</label><select id="eHead"></select><div class="hint">Column in the company expense sheet</div></div>
+    <div class="c3"><label>Payment</label><div id="ePay"></div></div>
+    <div class="c4"><label>Country</label><div id="eCountry"></div></div>
+    <div class="c3"><label>Currency *</label><select id="eCur"></select></div>
+    <div class="c5" style="grid-column:span 5"><label>Amount *</label><input id="eAmt" inputmode="decimal" placeholder="0.00"><div class="hint big" id="eAmtFmt"></div><div class="hint" id="eRead"></div></div>
+    <div class="c12"><label>Remarks</label><textarea id="eRem" rows="2" placeholder="e.g. Dinner with team, shared bill…"></textarea></div>
+    <div class="c12"><label>Bill photos / PDF *</label>
+      <div class="drop" id="drop">Drop photos here, click to choose, or press Ctrl+V to paste a screenshot<input type="file" id="eFiles" multiple accept="image/*,application/pdf" style="display:none"></div>
+      <div class="hint" id="eDup" style="color:var(--bad);font-weight:600;font-size:14px"></div>
+      <div class="prev" id="prev"></div></div>
+  </div>
+  <div class="err" id="billErr"></div>
+  <div class="acts"><button id="bBillCancel">Cancel</button><button id="bSaveNext">Save &amp; add next</button><button class="pri" id="bSave">Save</button></div>
+</div></div>
+
+<!-- export modal -->
+<div class="modal" id="mExport"><div class="box">
+  <h2>Export report</h2><div class="sub">Choose the date range. The PDF has the expense sheet first, then every bill photo with its receipt number.</div>
+  <div class="grid">
+    <div class="c3"><label>From</label><input type="date" id="xFrom"></div>
+    <div class="c3"><label>To</label><input type="date" id="xTo"></div>
+    <div class="c3"><label>Date of submission</label><input type="date" id="xSub"></div>
+    <div class="c3"><label>Bills</label><select id="xTrip"></select></div>
+    <div class="c12"><label>Purpose</label><input id="xPurpose" placeholder="e.g. Forex card expenses during the training in Bolzano"></div>
+    <div class="c12" id="xPrev"></div>
+    <div class="c12" id="xRates"></div>
+  </div>
+  <div class="err" id="xErr"></div>
+  <div class="acts"><button id="bOpenExp">Open exports folder</button><span style="flex:1"></span><button id="bXCancel">Close</button>
+    <button id="bXlsx">Export Excel</button><button class="pri" id="bPdf">Export PDF</button></div>
+</div></div>
+
+<!-- settings modal -->
+<div class="modal" id="mSet"><div class="box">
+  <h2>Settings</h2><div class="sub">Your details, signature and bill number format.</div>
+  <div id="setForm"></div>
+  <h3 style="margin:18px 0 6px;font-size:15px">My own drop-down values</h3><div id="customLists" class="hint"></div>
+  <h3 style="margin:18px 0 6px;font-size:15px">☁ Sync between my devices (OneDrive)</h3><div id="syncBox"></div>
+  <div class="err" id="setErr"></div>
+  <div class="acts"><button id="bSetCancel">Close</button><button class="pri" id="bSetSave">Save</button></div>
+</div></div>
+
+<div id="toast"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>
