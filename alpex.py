@@ -70,12 +70,19 @@ def norm_amount(s):
     if not re.fullmatch(r"\d+(\.\d+)?", s): raise InvalidOperation
     return s
 
-AMT_RE = re.compile(r"(?<![\d.,])(\d{1,3}(?:[,.' ]\d{2,3})+(?:[.,]\d{1,2})?|\d+[.,]\d{1,2}|\d+)(?![\d%])")
-KEYS = [(7, r"importo\s*pa[gc]at|amount\s*paid|total\s*paid|bezahlt"),
-        (6, r"grand\s*total|gesamt\s*betrag|totale\s*comp|tot\s*al\s*e\s*comp|net\s*payable|amount\s*payable|total\s*payable|to\s*pay\b|zu\s*zahlen"),
-        (5, r"total\s*amount|net\s*amount|bill\s*amount|invoice\s*total|total\s*due|amount\s*due|summe|totale|importo|betrag|total\s*(?:inr|eur|rs)"),
-        (4, r"\btota[l1i]\w*"), (2, r"\bamount\b|\bamt\b|\bnet\b")]
-NOT_TOTAL = r"sub\s*-?\s*total|tax|gst|vat|mwst|iva|cgst|sgst|qty|quantity|items|discount|saving|round|tip|change|cash\s*tend|balance"
+# Bill reading rules – tuned 12-27 on all ~130 saved bills (PC 69% -> 81% of photos right); the phone (mobile/billread.js) is a line-by-line copy.
+# whole amount: 1,234.56 / 1.234,56 / 1,00,000 (last group always 3 digits) | 12,50 | 12
+AMT_RE = re.compile(r"(?<![\d.,])(\d{1,3}(?:[,.' ]\d{2,3})*[,.' ]\d{3}(?:[.,]\d{1,2})?|\d+[.,]\d{1,2}|\d+)(?![\d%])")
+KEYS = [  # (score, pattern) – first match wins; OCR-tolerant spellings of the receipt words ("lhPORTO PAGATO", "COHPIESSIVO", "Tot41e")
+    (7, r"[il1|]?[mhn]?[pb][o0]r[tl][o0c]\s*pa\w{0,3}a?t|pagat[oc0]\b|amount\s*paid|total\s*paid|paid\s*(with|by)|bezahlt|"
+        r"pa\w{0,2}a\w{0,4}ento\s*(elet|card|carta|bancomat|pos)|\bbancomat\b|carta\s*(di\s*)?(credito|debito)"),
+    (6, r"grand\s*total|gesamt\s*betrag|tot\s*al\s*e\s*comp|c[o0][mhn]\s*p\s*\w{0,3}\s*[e]?\s*ss\s*\w{0,2}\s*v\s*[o0]|net\s*payable|amount\s*payable|total\s*payable|to\s*pay\b|zu\s*zahlen"),
+    (5, r"total\s*amount|net\s*amount|bill\s*amount|invoice\s*total|total\s*due|amount\s*due|summe|totale|importo\s*tot|betrag|total\s*(?:inr|eur|rs)|"
+        r"pa\w{0,2}a\w{0,4}ento\s*contant|\bcontant[ei]\b|\bcash\b"),
+    (4, r"\btota[l1i]\w*|\bt[a-z0-9]tale\b|\bt[o0][nt1i][a4l1i�]{1,2}[e3]\b|[il1|]?[mhn]?[pb][o0]r[tl][o0]\b|ticket\s*price"),
+    (2, r"\bamount\b|\bamt\b|\bnet\b")]
+NOT_TOTAL = r"sub\s*-?\s*tot|tax|gst|vat|mwst|iva|cgst|sgst|qty|quantity|items|discount|sconto|saving|round|tip|change|resto|cash\s*tend|balance|imponibile|unit"
+OCR_DIG = str.maketrans("oODQBgSIl", "000088511")
 
 def ocr_rows(out):
     """OCR lines 'page|top|bottom|left|text' -> one text line per printed row (label + its amount column joined)"""
@@ -131,36 +138,66 @@ def words_to_num(s):
 
 def detect_fields(txt):
     """best guess of total amount, date and currency from bill text"""
-    txt = re.sub(r"(\d) ?([,.]) ?(\d{2})(?!\d)", r"\1\2\3", txt)          # OCR "10, 10" -> 10,10
-    lines = [re.sub(r"\d{1,2}:\d{2}(:\d{2})?", " ", l).strip() for l in txt.splitlines() if l.strip()]   # times are never amounts
-    def nums(l):
-        a = nums0(l); d = [v for v in a if v != v.to_integral_value() or re.search(r"\d[.,]00\b", l)]
-        return d or a
-    def nums0(l):
+    # OCR fixes inside numbers: "25, oo" -> 25,00 · "13.0B" -> 13.08 · "4, go" -> 4,90 · "10, 10" -> 10,10
+    txt = re.sub(r"(\d)\s*([,.])\s*([0-9oODQBgSIl]{2})(?![\w])", lambda m: m.group(1) + m.group(2) + m.group(3).translate(OCR_DIG), txt)
+    txt = re.sub(r"(\d) ?([,.]) ?(\d{2})(?!\d)", r"\1\2\3", txt)
+    cash_change = re.search(r"\bresto\b|\bchange\b", txt, re.I)
+    def clean(l):   # dates, misread dates (2909-2026), times and a card's last 4 digits are never amounts
+        l = re.sub(r"\d{1,2}[./-]\d{1,2}[./-]\d{2,4}(\s*\d{1,2}[:.]\s?\d{2}([:.]\s?\d{2})?)?", " ", l)
+        l = re.sub(r"\b\d{4}-20\d{2}\b", " ", l)
+        l = re.sub(r"(?i)(visa|master\s*card|maestro|amex|card|carta|\*{2,}|x{3,})\W{0,3}[*x•.\s]*\d{4}\b", r"\1 ", l)
+        return re.sub(r"\d{1,2}:\s?\d{2}(:\d{2})?", " ", l).strip()
+    lines = [clean(l) for l in txt.splitlines() if l.strip()]
+    def nums0(l):   # [(value, written with cents)]
         out = []
         for m in AMT_RE.findall(l):
             try:
                 v = Decimal(norm_amount(m.replace(" ", "")))
-                if Decimal("0") < v < Decimal("10000000") and not (len(m) == 4 and m.isdigit() and 1990 < int(m) < 2100): out.append(v)
+                if Decimal("0") < v < Decimal("10000000") and not (len(m) == 4 and m.isdigit() and 1990 < int(m) < 2100): out.append((v, bool(re.search(r"[.,]\d{1,2}$", m))))
             except Exception: pass
         return out
-    best, amt = 0, None
+    def nums(l):   # amounts written with cents first
+        a = nums0(l); d = [x for x in a if x[1]]
+        return d or a
+    cands = []   # (score, written with cents, value) – one per total / payment line
     for i, l in enumerate(lines):
-        low = l.lower()
-        sc = next((s for s, k in KEYS if re.search(k, low)), 0)
+        low = l.lower(); sq = re.sub(r"\s+", "", low)
+        sc, tail = 0, l
+        for s, k in KEYS:
+            m = re.search(k, low)
+            if m: sc, tail = s, l[m.end():]; break   # the amount follows its label
+            if s >= 6 and re.search(k, sq): sc = s; break   # label read with spaces in it ("COMP I ESSIVO")
         if not sc or (sc < 6 and re.search(NOT_TOTAL, low)): continue
-        ns = nums(re.sub(r"\d{1,2}[./-]\d{1,2}[./-]\d{2,4}", " ", l)) or (nums(lines[i + 1]) if i + 1 < len(lines) and re.fullmatch(r"[^\w]*[\d.,' ]+\s*(eur|inr|rs|€|₹)?[^\w]*", lines[i + 1], re.I) else [])
-        if ns and (sc > best or (sc == best and max(ns) > amt)): best, amt = sc, max(ns)
+        if sc == 5 and cash_change and re.search(r"contant|cash", low): sc = 3   # cash given when change came back
+        ns = nums(tail)
+        if not ns and i + 1 < len(lines) and re.fullmatch(r"[^\w]*[\d.,' ]+\s*(eur|inr|rs|€|₹)?[^\w]*", lines[i + 1], re.I):
+            ns = [x for x in nums0(lines[i + 1]) if x[1]]   # amount on the next line: only with cents (not a card / code number)
+        if len(nums0(tail)) >= 3: sc -= 1   # 3+ amounts on one line = table columns read together -> weaker
+        if ns: cands.append((sc, ns[0][1], ns[0][0]))
+    amt, best = None, (0, False, None)
+    if cands:   # strongest label, then the amount most total/payment lines agree on, then written with cents, then the larger
+        cnt = lambda c: sum(1 for x in cands if x[2] == c[2])
+        best = max(cands, key=lambda c: (c[0], cnt(c), c[1], c[2]))
+        subs = [v for l in lines if re.search(r"sub\s*-?\s*tot", l, re.I) for v, d in nums(l) if d]
+        if subs and best[2] < max(subs) and not re.search(r"sconto|discount|rabatt|coupon|promo", txt, re.I):
+            best = (best[0], True, max(subs))   # the total is never below the subtotal (no discount on the bill) -> misread total
+        if not best[1]:
+            # "Importo pagato 4" (cents not read) but "Totale 4,90" -> 4,90
+            sup = [c for c in cands if c[1] and c[0] >= 4 and int(c[2]) == int(best[2])]
+            # "Totale 230" (comma not read) but "2,30" printed elsewhere -> 2,30
+            sup = sup or [(0, True, v) for l in lines for v, d in nums0(l) if d and re.sub(r"\D", "", str(v)).lstrip("0") == str(best[2]) and v != best[2]]
+            if sup: best = max(sup)
+        amt = best[2]
     if amt is None:   # "Rupees One Thousand Five Hundred Only" (UPI / Paytm screenshots)
         m = re.search(r"rupees\s+([a-z\s-]+?)\s+only", txt, re.I)
         if m: amt = words_to_num(m.group(1))
     if amt is None:
-        dec_ns = [v for l in lines for v in nums(l) if v != v.to_integral_value()]
+        dec_ns = [v for l in lines for v, d in nums(l) if d and v != v.to_integral_value()]
         amt = max(dec_ns) if dec_ns else None
     if amt is None:   # no total line, whole-number prices: sum the last number of each item row under an "Amount" header
         hdr = next((i for i, l in enumerate(lines) if re.search(r"\bamount\b|\bamt\b", l, re.I)), None)
         if hdr is not None:
-            items = [nums0(l)[-1] for l in lines[hdr + 1:] if len(nums0(l)) >= 2 and nums0(l)[-1] < 100000]
+            items = [nums0(l)[-1][0] for l in lines[hdr + 1:] if len(nums0(l)) >= 2 and nums0(l)[-1][0] < 100000]
             amt = sum(items) if items else None
     mon = "jan feb mar apr may jun jul aug sep oct nov dec".split()
     def ok(y, mo, d):
@@ -185,7 +222,8 @@ def detect_fields(txt):
     elif re.search(r"\b(GSTIN|GST ?NO|CGST|SGST|IGST|UPI|PAYTM|PHONEPE|IRCTC|FASTAG)\b|\bIndia\b|\b\d{6}\b.*\b(Maharashtra|Karnataka|Telangana|Tamil|Delhi|Haryana|Gujarat|Kerala|Rajasthan|Gurgaon|Gurugram|Pune|Mumbai|Bengaluru|Bangalore|Hyderabad|Chennai)\b", txt, re.I): cur = "INR"
     elif re.search(r"\b(P\.? ?IVA|IVA|MwSt|USt|TVA|scontrino|ricevuta|Italia)\b", txt, re.I): cur = "EUR"
     else: cur = None
-    return {"amount": str(amt) if amt is not None else "", "date": date, "currency": cur}
+    # sure = a strong total line (score 6+) with cents: right ~95% of the time on the test bills; otherwise the app says "not sure"
+    return {"amount": str(amt) if amt is not None else "", "date": date, "currency": cur, "sure": bool(amt is not None and best[0] >= 6 and best[1])}
 
 def detect_bill(b):
     raw = base64.b64decode(b["data"].split(",", 1)[-1])

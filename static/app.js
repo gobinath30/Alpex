@@ -326,7 +326,7 @@ function showDup() {
 const dupTxt = d => `${d.receipt_no} (${dmy(d.date)}, ${d.description}, ${fmt(d.amount_cents, d.currency)}${d.deleted ? ", deleted bill" : ""})`;
 async function readBill(f) {
   const my = RD.seq; if (EDIT || (RD.amt && RD.date)) return;
-  const st = (t, bad) => { $("#eRead").textContent = t; $("#eRead").style.color = bad ? "var(--bad)" : ""; };
+  const st = (t, bad) => { $("#eRead").textContent = t; $("#eRead").style.color = bad === 2 ? "#c26a00" : bad ? "var(--bad)" : ""; };   // 2 = not sure (orange)
   st(`🔍 reading ${f.name}…`);
   let r; try { r = await api("/api/detect", {method: "POST", body: {name: f.name, data: f.data}}); }
   catch (e) { if (my === RD.seq) st("⚠ could not read the bill – type the amount", 1); return; }
@@ -341,7 +341,8 @@ async function readBill(f) {
     const x = {desc: "", cat: $("#eCat").get()}; bxGuess(x, r.text || "");
     if (x.desc) { $("#eDesc").set(x.desc); if (x.cat) $("#eCat").set(x.cat); $("#eHead").value = defaultHead(x.desc, $("#eCat").get()); got.push("description"); }
   }
-  if (got.length) st(`✔ read from bill: ${got.join(", ")} – please check (yellow = filled automatically)`);
+  if (got.length && r.amount && !r.sure && got[0].startsWith("amount")) st(`⚠ not sure – please check the amount on the bill (read: ${got.join(", ")}; yellow = filled automatically)`, 2);
+  else if (got.length) st(`✔ read from bill: ${got.join(", ")} – please check (yellow = filled automatically)`);
   else if (!RD.amt) st("⚠ amount not found in this bill – type it", 1);
   else st("");
 }
@@ -457,7 +458,7 @@ $("#bBatchF").onchange = async e => {
           if (!x.tripTouched) { const t = tripOn(x.date); x.trip = t ? String(t.id) : ""; }
           x.dup = r.dup || [];
           x.st = (x.dup.length ? `⛔ THIS FILE IS ALREADY SAVED as ${x.dup.map(dupTxt).join(" and ")} – remove it if it is the same bill · ` : "") +
-                 (r.amount ? "amount read – please check" : "⚠ amount not found – type it") + (curOk ? "" : ` · ⚠ currency not on the bill – check (${x.cur})`); }
+                 (r.amount ? (r.sure ? "amount read – please check" : "⚠ not sure – check the amount on the bill") : "⚠ amount not found – type it") + (curOk ? "" : ` · ⚠ currency not on the bill – check (${x.cur})`); }
     catch (er) { x.st = "⚠ could not read – type it"; }
     done++; bxRow(x);
   };

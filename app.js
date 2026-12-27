@@ -372,7 +372,7 @@ async function openBill(b) {
   };
   const F = FORM;
   const readInto = async p => {
-    const st = (t, bad) => { $("#eRead").textContent = t; $("#eRead").className = bad ? "miss" : "hint"; };
+    const st = (t, bad) => { $("#eRead").textContent = t; $("#eRead").className = bad ? "miss" : "hint"; $("#eRead").style.color = bad === 2 ? "#c26a00" : ""; };   // 2 = not sure (orange)
     const my = ++RD.seq; st(`🔍 reading the bill… (a few seconds)`);
     let r; try { r = await readBill(p); } catch (e) { if (my === RD.seq && FORM === F) st(`⚠ ${e.message} – type the amount`, 1); return; }
     if (my !== RD.seq || FORM !== F || !$("#sheet").classList.contains("on")) return;   // form closed / another bill opened meanwhile
@@ -386,7 +386,8 @@ async function openBill(b) {
       const x = {desc: "", cat: $("#eCat").value.trim().toUpperCase()}; guessDesc(x, r.text || "");
       if (x.desc) { $("#eDesc").value = x.desc; if (x.cat) $("#eCat").value = x.cat; mark($("#eDesc")); $("#eDesc").onchange(); got.push("description"); }
     }
-    if (got.length) st(`✔ read from bill: ${got.join(", ")} – please check (yellow = filled automatically)`);
+    if (got.length && r.amount && !r.sure && got[0].startsWith("amount")) st(`⚠ not sure – please check the amount on the bill (read: ${got.join(", ")}; yellow = filled automatically)`, 2);
+    else if (got.length) st(`✔ read from bill: ${got.join(", ")} – please check (yellow = filled automatically)`);
     else if (!RD.amt) st("⚠ amount not found in this bill – type it", 1);
     else st("");
   };
@@ -488,12 +489,12 @@ async function manyRead() {   // read the bills one after the other (phones are 
       if (!MANY.includes(r)) continue;   // removed / joined meanwhile
       const t = r.typed || {}, mark = k => r.auto[k] = true;
       if (res) {
-        if (res.amount && !r.amt.trim()) { r.amt = res.amount; mark("amt"); }
+        if (res.amount && !r.amt.trim()) { r.amt = res.amount; mark("amt"); r.sure = !!res.sure; }
         if (res.date && !t.date) { r.date = res.date; mark("date"); }
         const curOk = res.currency && CURR[res.currency]; if (curOk && !t.cur && !t.country) { r.cur = res.currency; mark("cur"); }
         const x = {desc: r.desc.trim().toUpperCase(), cat: r.cat.trim().toUpperCase()}; guessDesc(x, res.text || "");
         if (x.desc && !r.desc.trim()) { r.desc = x.desc; mark("desc"); } if (x.cat && !r.cat.trim()) { r.cat = x.cat; mark("cat"); }
-        r.st = (r.amt.trim() ? (r.auto.amt ? "✔ amount read – please check" : "") : "⚠ amount not found – type it") + (curOk ? "" : ` · ⚠ currency not on the bill – check (${r.cur})`);
+        r.st = (r.amt.trim() ? (r.auto.amt ? (r.sure ? "✔ amount read – please check" : "⚠ not sure – check the amount on the bill") : "") : "⚠ amount not found – type it") + (curOk ? "" : ` · ⚠ currency not on the bill – check (${r.cur})`);
       } else r.st = `⚠ ${err} – type it`;
       manyCard(r);
     }
