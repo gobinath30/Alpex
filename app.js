@@ -785,6 +785,14 @@ async function restore(f) {
 // ---------------------------------------------------------------- boot
 (async () => {
   try { await openDB(); await loadAll(); } catch (e) { $("#main").innerHTML = `<div class="card miss">Storage is not available: ${esc(e.message)}. Turn off Private Browsing.</div>`; return; }
-  if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) navigator.serviceWorker.register("sw.js").catch(() => {});
+  if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) {
+    // a new version was downloaded -> show it now (not only at the next start); never while a form is open
+    const had = !!navigator.serviceWorker.controller; let done = false;
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if (!had || done) return; done = true;
+      if (!$("#sheet").classList.contains("on")) location.reload(); else toast("Alpex was updated – close and open the app to see the new version");
+    });
+    navigator.serviceWorker.register("sw.js").then(r => r.update()).catch(() => {});
+  }
   P ? start() : register();
 })();
