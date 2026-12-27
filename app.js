@@ -299,11 +299,12 @@ function dl(id, k) { return `<datalist id="${id}">${listOf(k).map(v => `<option 
 async function openBill(b) {
   const last = await kvGet("last", {}), country = b ? b.country : (last.country || P.home_country);
   FORM = {b, photos: b ? [...b.photos] : [], added: []};
+  const RD = {seq: 0, amt: !!b, date: !!b};   // bill reading: amt/date = already typed (never overwritten)
   const auto = tripOn(b ? b.date : (last.date || today()));
   sheet(b ? `Bill ${b.receipt_no}` : `New bill · ${rno(nextSeq())}`, `
     <label>Bill photo</label><div class="row"><button class="b" id="eCam">📷 Take photo</button><button class="b" id="eLib">🖼 From photos</button></div>
     <input type="file" id="eCamF" accept="image/*" capture="environment" style="display:none"><input type="file" id="eLibF" accept="image/*,application/pdf" multiple style="display:none">
-    <div class="pics" id="ePics"></div><div class="err" id="eDup"></div>
+    <div class="pics" id="ePics"></div><div class="err" id="eDup"></div><div class="hint" id="eRead"></div>
     <label>Receipt / bill number</label><input id="eRno" maxlength="40" autocomplete="off"><div class="hint" id="eRnoH"></div>
     <div class="row"><div><label>Date *</label><input type="date" id="eDate" value="${b ? b.date : (last.date || today())}"></div>
       <div><label>Amount *</label><input id="eAmt" inputmode="decimal" placeholder="0.00" value="${b ? (b.amount_cents / 100).toFixed(decOf(b.currency)) : ""}"></div></div>
@@ -336,7 +337,7 @@ async function openBill(b) {
   const tripHint = () => { const t = tripById(+$("#eTrip").value), d = $("#eDate").value, out = t && (d < t.start || d > tEnd(t));
     $("#eTripH").textContent = out ? "⚠ bill date is outside this trip – on save you can extend the trip" : (!tripTouched && t ? "picked from the bill date" : ""); $("#eTripH").className = out ? "miss" : "hint"; };
   tripHint();
-  $("#eDate").onchange = () => { if (!tripTouched) { const t = tripOn($("#eDate").value); $("#eTrip").value = t ? t.id : ""; tripPrev = $("#eTrip").value; } tripHint(); };
+  $("#eDate").onchange = e => { if (e) { RD.date = true; $("#eDate").classList.remove("autofill"); } if (!tripTouched) { const t = tripOn($("#eDate").value); $("#eTrip").value = t ? t.id : ""; tripPrev = $("#eTrip").value; } tripHint(); };
   let tripPrev = $("#eTrip").value;
   $("#eTrip").onchange = () => {
     if ($("#eTrip").value === "new") {   // inline new trip: the bill being typed stays as it is
@@ -358,12 +359,37 @@ async function openBill(b) {
   };
   const amtF = () => { const v = $("#eAmt").value.trim(), c = $("#eCur").value, a = parseAmt(v), ok = a && a.fp.length <= decOf(c);
     $("#eAmtF").textContent = v ? (ok ? fmt(a.cents, c) : a ? `⚠ ${c} amounts have ${decOf(c)} decimals` : "⚠ not a valid amount") : ""; $("#eAmtF").className = v && !ok ? "miss" : "hint"; };
-  $("#eAmt").oninput = amtF; $("#eCur").onchange = amtF; amtF();
+  $("#eAmt").oninput = () => { RD.amt = !!$("#eAmt").value.trim(); $("#eAmt").classList.remove("autofill"); amtF(); }; $("#eCur").onchange = amtF; amtF();
   $("#eCountry").onchange = () => { $("#eCur").value = COUNTRIES[$("#eCountry").value] || $("#eCur").value; amtF(); };
   $("#eDesc").onchange = () => { const v = $("#eDesc").value.trim().toUpperCase(), c = LEARN.desc_cat[v]; if (c && !$("#eCat").value) $("#eCat").value = c; $("#eHead").value = DESC_HEAD[v] || LEARN.cat_head[$("#eCat").value.trim().toUpperCase()] || $("#eHead").value; };
   $("#eCat").onchange = () => { const h = DESC_HEAD[$("#eDesc").value.trim().toUpperCase()] || LEARN.cat_head[$("#eCat").value.trim().toUpperCase()]; if (h) $("#eHead").value = h; };   // same order as the PC
   $("#eCam").onclick = () => $("#eCamF").click(); $("#eLib").onclick = () => $("#eLibF").click();
-  const addF = async files => { for (const f of files) { try { FORM.added.push(await prepPhoto(f, b ? b.id : null)); $("#sheet")._dirty = true; } catch (e) { toast(e.message, 1); } } pics(); };
+  const addF = async files => {
+    const neu = [];
+    for (const f of files) { try { const p = await prepPhoto(f, b ? b.id : null); FORM.added.push(p); neu.push(p); $("#sheet")._dirty = true; } catch (e) { toast(e.message, 1); } }
+    pics();
+    for (const p of neu) { if (b || (RD.amt && RD.date)) break; await readInto(p); }   // new bill: read the bill like the PC (only empty fields are filled)
+  };
+  const F = FORM;
+  const readInto = async p => {
+    const st = (t, bad) => { $("#eRead").textContent = t; $("#eRead").className = bad ? "miss" : "hint"; };
+    const my = ++RD.seq; st(`🔍 reading the bill… (a few seconds)`);
+    let r; try { r = await readBill(p); } catch (e) { if (my === RD.seq && FORM === F) st(`⚠ ${e.message} – type the amount`, 1); return; }
+    if (my !== RD.seq || FORM !== F || !$("#sheet").classList.contains("on")) return;   // form closed / another bill opened meanwhile
+    const got = [], mark = el => el.classList.add("autofill");
+    if (r.amount && !RD.amt) {
+      const curOk = r.currency && CURR[r.currency]; if (curOk) $("#eCur").value = r.currency;
+      $("#eAmt").value = r.amount; RD.amt = true; mark($("#eAmt")); amtF(); got.push(curOk ? "amount + currency" : `amount (⚠ currency not on the bill – check ${$("#eCur").value})`);
+    }
+    if (r.date && !RD.date) { $("#eDate").value = r.date; RD.date = true; mark($("#eDate")); $("#eDate").onchange(); got.push("date"); }
+    if (!$("#eDesc").value.trim()) {
+      const x = {desc: "", cat: $("#eCat").value.trim().toUpperCase()}; guessDesc(x, r.text || "");
+      if (x.desc) { $("#eDesc").value = x.desc; if (x.cat) $("#eCat").value = x.cat; mark($("#eDesc")); $("#eDesc").onchange(); got.push("description"); }
+    }
+    if (got.length) st(`✔ read from bill: ${got.join(", ")} – please check (yellow = filled automatically)`);
+    else if (!RD.amt) st("⚠ amount not found in this bill – type it", 1);
+    else st("");
+  };
   $("#eCamF").onchange = e => { addF([...e.target.files]); e.target.value = ""; }; $("#eLibF").onchange = e => { addF([...e.target.files]); e.target.value = ""; };
   pics();
   $("#eSave").onclick = () => saveBill(false);
@@ -392,7 +418,7 @@ async function prepPhoto(f, skipId) {   // picture -> JPEG (PDF stays as it is) 
     try { pages = (await PDFLib.PDFDocument.load(bytes, {ignoreEncryption: true})).getPageCount(); } catch (e) { pages = 0; }
     if (!pages) throw new Error(`${f.name}: this PDF cannot be read`);
     p = {kind: "pdf", name: f.name, pages, blob: new Blob([bytes], {type: "application/pdf"})}; p.ohash = p.jhash = await sha(bytes);
-  } else { p = await toJpeg(f); p.ohash = await sha(await f.arrayBuffer()); p.jhash = await sha(await p.blob.arrayBuffer()); }
+  } else { p = await toJpeg(f); p.src = f; p.ohash = await sha(await f.arrayBuffer()); p.jhash = await sha(await p.blob.arrayBuffer()); }
   const saved = await sameFile(p, skipId);
   p.dup = saved.length ? `already saved as ${saved.map(x => `${x.receipt_no} (${dmy(x.date)}, ${x.description}${x.deleted ? ", deleted" : ""})`).join(", ")}` : "";
   return p;
@@ -451,13 +477,39 @@ async function saveBill(next) {
 }
 
 // ---------------------------------------------------------------- 📚 Many bills: choose all photos at once, one row per bill, save all together
-let MANY = [];   // rows {pics, date, amt, country, cur, desc, cat, rno, err}
+let MANY = [], MANY_U = 0, MANY_RUN = false;   // rows {u, pics, date, amt, country, cur, desc, cat, rno, err, st (reading status), auto (fields filled by reading), typed}
+async function manyRead() {   // read the bills one after the other (phones are slow: one at a time); only empty / untouched fields are filled
+  if (MANY_RUN) return; MANY_RUN = true;
+  try {
+    for (let r; (r = MANY.find(x => !x.read));) {
+      r.read = true; r.st = "🔍 reading… (a few seconds)"; manyCard(r);
+      let res = null, err = "";
+      for (const p of r.pics) { try { res = await readBill(p); } catch (e) { err = e.message; break; } if (res.amount) break; }
+      if (!MANY.includes(r)) continue;   // removed / joined meanwhile
+      const t = r.typed || {}, mark = k => r.auto[k] = true;
+      if (res) {
+        if (res.amount && !r.amt.trim()) { r.amt = res.amount; mark("amt"); }
+        if (res.date && !t.date) { r.date = res.date; mark("date"); }
+        const curOk = res.currency && CURR[res.currency]; if (curOk && !t.cur && !t.country) { r.cur = res.currency; mark("cur"); }
+        const x = {desc: r.desc.trim().toUpperCase(), cat: r.cat.trim().toUpperCase()}; guessDesc(x, res.text || "");
+        if (x.desc && !r.desc.trim()) { r.desc = x.desc; mark("desc"); } if (x.cat && !r.cat.trim()) { r.cat = x.cat; mark("cat"); }
+        r.st = (r.amt.trim() ? (r.auto.amt ? "✔ amount read – please check" : "") : "⚠ amount not found – type it") + (curOk ? "" : ` · ⚠ currency not on the bill – check (${r.cur})`);
+      } else r.st = `⚠ ${err} – type it`;
+      manyCard(r);
+    }
+  } finally { MANY_RUN = false; }
+}
+function manyCard(r) {   // update one bill's fields in place (no redraw: the user may be typing in another bill)
+  const c = $("#mRows") && $("#mRows").querySelector(`[data-u="${r.u}"]`); if (!c) return;
+  for (const k of ["date", "amt", "cur", "desc", "cat"]) { const el = c.querySelector(`[data-k=${k}]`); if (el && document.activeElement !== el) el.value = r[k]; if (el) el.classList.toggle("autofill", !!r.auto[k]); }
+  const s = c.querySelector("[data-st]"); if (s) { s.textContent = r.st || ""; s.className = /⚠/.test(r.st || "") ? "miss" : "hint"; }
+}
 async function openMany() {
   const last = await kvGet("last", {}), country = last.country || P.home_country;
   const def = {country, cur: last.currency && last.country === country ? last.currency : COUNTRIES[country] || P.home_currency, date: last.date || today()};
   MANY = [];
   sheet("Many bills", `
-    <div class="hint">Choose all bill photos at once – one photo = one bill. A bill with 2 pages: tap “⤴ same bill as above”. Type each amount (the phone cannot read bills), then <b>Save all</b>.</div>
+    <div class="hint">Choose all bill photos at once – one photo = one bill. A bill with 2 pages: tap “⤴ same bill as above”. Amount, date, currency and description are read from each bill – please check them (yellow = filled automatically), then <b>Save all</b>.</div>
     <div class="row" style="margin-top:8px"><button class="b" id="mLib">🖼 Choose photos</button><button class="b" id="mCam">📷 Take photo</button></div>
     <input type="file" id="mLibF" accept="image/*,application/pdf" multiple style="display:none"><input type="file" id="mCamF" accept="image/*" capture="environment" style="display:none">
     <div class="hint" id="mSt"></div><div id="mRows"></div><div class="err" id="mErr"></div>
@@ -466,10 +518,10 @@ async function openMany() {
   const add = async files => {
     for (const [i, f] of files.entries()) {
       $("#mSt").textContent = `Preparing photo ${i + 1} of ${files.length}…`;
-      try { const p = await prepPhoto(f, null); p.url = picURL(p); MANY.push({pics: [p], date: def.date, amt: "", country: def.country, cur: def.cur, desc: "", cat: "", rno: "", err: ""}); }
+      try { const p = await prepPhoto(f, null); p.url = picURL(p); MANY.push({u: ++MANY_U, pics: [p], date: def.date, amt: "", country: def.country, cur: def.cur, desc: "", cat: "", rno: "", err: "", st: "waiting to be read…", auto: {}}); }
       catch (e) { toast(e.message, 1); }
     }
-    $("#mSt").textContent = ""; $("#sheet")._dirty = MANY.length > 0; manyRows();
+    $("#mSt").textContent = ""; $("#sheet")._dirty = MANY.length > 0; manyRows(); manyRead();
   };
   $("#mLib").onclick = () => $("#mLibF").click(); $("#mCam").onclick = () => $("#mCamF").click();
   for (const id of ["#mLibF", "#mCamF"]) $(id).onchange = e => { const fs = [...e.target.files]; e.target.value = ""; add(fs); };
@@ -480,23 +532,25 @@ function manyRows() {
   const opt = (list, v) => list.map(x => `<option ${x === v ? "selected" : ""}>${esc(x)}</option>`).join("");
   $("#mRows").innerHTML = MANY.map((r, i) => {
     const warn = r.pics.map(p => p.dup ? `⛔ SAME FILE: ${p.dup}` : all.findIndex(q => samePic(q, p)) < all.indexOf(p) ? "⛔ SAME FILE: chosen twice in this list – remove one (×)" : "").filter(Boolean);
-    return `<div class="card" style="margin-top:10px">
+    const af = k => r.auto[k] ? ' class="autofill"' : "";
+    return `<div class="card" style="margin-top:10px" data-u="${r.u}">
       <div class="row" style="align-items:center"><b>Bill ${i + 1}</b>${i ? `<button class="b sm" data-join="${i}">⤴ same bill as above</button>` : ""}${r.pics.length > 1 ? `<button class="b sm" data-split="${i}">split last page</button>` : ""}<button class="b sm d" data-del="${i}" style="flex:0 0 auto">×</button></div>
       <div style="display:flex;gap:6px;overflow-x:auto;margin:6px 0">${r.pics.map(p => `<img src="${p.url}" style="height:120px;border-radius:6px">`).join("")}</div>
-      ${warn.length ? `<div class="miss">${warn.map(esc).join("<br>")}</div>` : ""}
-      <div class="row"><div><label>Date *</label><input type="date" data-i="${i}" data-k="date" value="${r.date}"></div><div><label>Amount *</label><input inputmode="decimal" placeholder="0.00" data-i="${i}" data-k="amt" value="${esc(r.amt)}"></div></div>
-      <div class="row"><div><label>Country</label><select data-i="${i}" data-k="country">${opt(Object.keys(COUNTRIES).sort(), r.country)}</select></div><div><label>Currency</label><select data-i="${i}" data-k="cur">${opt(Object.keys(CURR).sort(), r.cur)}</select></div></div>
-      <label>Description *</label><input list="dlDesc" autocapitalize="characters" placeholder="e.g. LUNCH" data-i="${i}" data-k="desc" value="${esc(r.desc)}">
-      <label>Identifier</label><input list="dlCat" autocapitalize="characters" data-i="${i}" data-k="cat" value="${esc(r.cat)}">
+      ${warn.length ? `<div class="miss">${warn.map(esc).join("<br>")}</div>` : ""}<div class="${/⚠/.test(r.st || "") ? "miss" : "hint"}" data-st>${esc(r.st || "")}</div>
+      <div class="row"><div><label>Date *</label><input type="date" data-i="${i}" data-k="date" value="${r.date}"${af("date")}></div><div><label>Amount *</label><input inputmode="decimal" placeholder="0.00" data-i="${i}" data-k="amt" value="${esc(r.amt)}"${af("amt")}></div></div>
+      <div class="row"><div><label>Country</label><select data-i="${i}" data-k="country">${opt(Object.keys(COUNTRIES).sort(), r.country)}</select></div><div><label>Currency</label><select data-i="${i}" data-k="cur"${af("cur")}>${opt(Object.keys(CURR).sort(), r.cur)}</select></div></div>
+      <label>Description *</label><input list="dlDesc" autocapitalize="characters" placeholder="e.g. LUNCH" data-i="${i}" data-k="desc" value="${esc(r.desc)}"${af("desc")}>
+      <label>Identifier</label><input list="dlCat" autocapitalize="characters" data-i="${i}" data-k="cat" value="${esc(r.cat)}"${af("cat")}>
       ${man ? `<label>Receipt / bill number</label><input maxlength="40" autocomplete="off" placeholder="empty = automatic" data-i="${i}" data-k="rno" value="${esc(r.rno)}">` : ""}
       ${r.err ? `<div class="err" style="display:block">${esc(r.err)}</div>` : ""}</div>`;
   }).join("");
   $("#mRows").querySelectorAll("[data-k]").forEach(x => x.oninput = x.onchange = () => {
     const r = MANY[+x.dataset.i]; r[x.dataset.k] = x.value; $("#sheet")._dirty = true;
+    (r.typed = r.typed || {})[x.dataset.k] = true; r.auto[x.dataset.k] = false; x.classList.remove("autofill");
     if (x.dataset.k === "country" && COUNTRIES[x.value]) { r.cur = COUNTRIES[x.value]; x.closest(".card").querySelector("[data-k=cur]").value = r.cur; }
   });
   $("#mRows").querySelectorAll("[data-join]").forEach(x => x.onclick = () => { const i = +x.dataset.join; MANY[i - 1].pics.push(...MANY[i].pics); MANY.splice(i, 1); manyRows(); });
-  $("#mRows").querySelectorAll("[data-split]").forEach(x => x.onclick = () => { const i = +x.dataset.split, p = MANY[i].pics.pop(); MANY.splice(i + 1, 0, {...MANY[i], pics: [p], amt: "", rno: "", err: ""}); manyRows(); });
+  $("#mRows").querySelectorAll("[data-split]").forEach(x => x.onclick = () => { const i = +x.dataset.split, p = MANY[i].pics.pop(); MANY.splice(i + 1, 0, {...MANY[i], u: ++MANY_U, pics: [p], amt: "", rno: "", err: "", auto: {}, typed: {}, read: false, st: "waiting to be read…"}); manyRows(); manyRead(); });
   $("#mRows").querySelectorAll("[data-del]").forEach(x => x.onclick = () => { MANY.splice(+x.dataset.del, 1); manyRows(); });
   $("#mSave").style.display = MANY.length ? "" : "none"; $("#mSave").textContent = `Save all ${MANY.length} bill${MANY.length === 1 ? "" : "s"}`; $("#mSave").disabled = false;
 }
@@ -793,6 +847,7 @@ async function restore(f) {
       if (!$("#sheet").classList.contains("on")) location.reload(); else toast("Alpex was updated – close and open the app to see the new version");
     });
     navigator.serviceWorker.register("sw.js").then(r => r.update()).catch(() => {});
+    readerWarm();   // bill reader files -> kept on the phone for reading bills without internet
   }
   P ? start() : register();
 })();
