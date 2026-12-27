@@ -1,5 +1,5 @@
 // Alpex mobile – offline: the app files are kept on the phone; data never leaves the phone.
-const V = "alpex-m-15";   // change on every app update so the phone stores the new files
+const V = "alpex-m-16";   // change on every app update so the phone stores the new files
 const RC = "alpex-reader-1";   // bill reader files (~8 MB): own store, kept across app updates; change only when the files in reader/ change
 const FILES = ["./", "index.html", "app.js", "billread.js", "pdf.js", "xlsx.js","data.js", "pdf-lib.min.js", "metrics.js", "logo.jpg", "icon-180.png", "icon-192.png", "icon-512.png", "manifest.webmanifest"];
 // store every app file on the phone, one by one (addAll refuses "./" + "index.html" as a duplicate in Chrome)

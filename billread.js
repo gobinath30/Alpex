@@ -6,11 +6,33 @@ const RD_DIR = new URL("reader/", location.href).href;
 // ---------------------------------------------------------------- engines (loaded on first use, then kept on the phone)
 const loadScript = src => new Promise((ok, bad) => { const s = document.createElement("script"); s.src = src; s.onload = ok; s.onerror = () => bad(new Error("reader not available offline yet – open Alpex once with internet")); document.head.appendChild(s); });
 let OCR_W = null, PDFJS = null;
+const limit = (p, s, what) => Promise.race([p, new Promise((_, bad) => setTimeout(() => bad(new Error(what)), s * 1000))]);   // never "reading…" forever
+const simdOK = () => { try { return WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11])); } catch (e) { return false; } };
+const coreFile = simd => simd ? "tesseract-core-simd-lstm.wasm.js" : "tesseract-core-lstm.wasm.js";
+// the Android app build unpacks eng.traineddata.gz to eng.traineddata
+const langFile = () => window.AlpexAndroid ? "eng.traineddata" : "eng.traineddata.gz";
+const getBytes = async f => { const r = await fetch(RD_DIR + f).catch(() => null); if (!r || !r.ok) throw new Error("reader not available offline yet – open Alpex once with internet"); return r.blob(); };
+const kv = (mode, fn) => new Promise((ok, bad) => {   // Tesseract's own store ("keyval-store"/"keyval"), which its worker reads without network
+  const q = indexedDB.open("keyval-store"); q.onupgradeneeded = () => q.result.createObjectStore("keyval");
+  q.onerror = () => bad(q.error); q.onsuccess = () => { const t = q.result.transaction("keyval", mode), r = fn(t.objectStore("keyval")); t.oncomplete = () => ok(r.result); t.onerror = () => bad(t.error); };
+});
 async function ocrWorker() {
   if (!OCR_W) OCR_W = (async () => {
     if (!window.Tesseract) await loadScript(RD_DIR + "tesseract.min.js");
-    return Tesseract.createWorker("eng", 1, {workerPath: RD_DIR + "worker.min.js", corePath: RD_DIR, langPath: RD_DIR, gzip: true, workerBlobURL: false, cacheMethod: "none"});
-  })().catch(e => { OCR_W = null; throw e; });
+    const opt = {workerPath: RD_DIR + "worker.min.js", workerBlobURL: false};
+    if (!window.AlpexAndroid) return limit(Tesseract.createWorker("eng", 1, {...opt, corePath: RD_DIR, langPath: RD_DIR, gzip: true, cacheMethod: "none"}), 120, "the bill reader could not start");
+    // Android app: an Android WebView may not serve the app's files to a worker -> the page loads them and hands them over:
+    // the language goes into Tesseract's store first, the engine code as a blob URL (it must end in "js" to be used as it is)
+    const key = "./eng.traineddata";
+    if (!(await kv("readonly", s => s.get(key)))) { const d = new Uint8Array(await (await getBytes(langFile())).arrayBuffer()); await kv("readwrite", s => s.put(d, key)); }
+    let err;
+    for (const simd of simdOK() ? [true, false] : [false]) {
+      const core = URL.createObjectURL(await getBytes(coreFile(simd))) + "#core.js";
+      try { return await limit(Tesseract.createWorker("eng", 1, {...opt, corePath: core, langPath: RD_DIR, gzip: false, cacheMethod: "readOnly"}), 120, "the bill reader could not start"); }
+      catch (e) { err = e; }
+    }
+    throw err;
+  })().catch(e => { OCR_W = null; throw e instanceof Error ? e : new Error(String(e)); });
   return OCR_W;
 }
 async function pdfjs() {
@@ -23,8 +45,8 @@ async function pdfjs() {
 // fetch the reader files once in the background, so bills can be read later without internet (the service worker keeps them)
 function readerWarm() {
   if (!navigator.onLine || !("serviceWorker" in navigator)) return;
-  const simd = (() => { try { return WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11])); } catch (e) { return false; } })();
-  const files = ["tesseract.min.js", "worker.min.js", simd ? "tesseract-core-simd-lstm.wasm.js" : "tesseract-core-lstm.wasm.js", "eng.traineddata.gz", "pdf.min.js", "pdf.worker.min.js"];
+  if (window.AlpexAndroid) return;   // Android app: the reader is inside the app already
+  const files = ["tesseract.min.js", "worker.min.js", coreFile(simdOK()), langFile(), "pdf.min.js", "pdf.worker.min.js"];
   setTimeout(async () => { for (const f of files) { try { await fetch(RD_DIR + f); } catch (e) { return; } } }, 8000);
 }
 
@@ -42,7 +64,11 @@ const toCanvas = async (blob, max) => {   // picture (also HEIC on iPhone) -> ca
 // Whole-number total (no cents) -> also try mode 3 and keep it when it finds an amount with cents (+2 of 40). One bill at a time.
 let OCR_Q = Promise.resolve();
 const ocrCanvas = c => (OCR_Q = OCR_Q.catch(() => {}).then(async () => {
-  const w = await ocrWorker(), run = async psm => { await w.setParameters({tessedit_pageseg_mode: psm}); return (await w.recognize(c)).data.text || ""; };
+  const w = await ocrWorker(), run = async psm => {
+    await w.setParameters({tessedit_pageseg_mode: psm});
+    try { return (await limit(w.recognize(c), 90, "reading took too long")).data.text || ""; }
+    catch (e) { OCR_W = null; w.terminate().catch(() => {}); throw e; }   // a stuck reader is replaced for the next bill
+  };
   const t1 = await run("6"), a1 = detectFields(t1).amount;
   if (a1 && !a1.includes(".")) { const t2 = await run("3"); if (detectFields(t2).amount.includes(".")) return t2; }
   return t1;
@@ -73,7 +99,7 @@ async function billText(p) {   // p = prepared photo/PDF ({kind, blob, src}); ""
       return o;
     }
     return await ocrCanvas(await toCanvas(p.src || p.blob, 2400));   // the original picture reads better than the stored 1600 px copy
-  } catch (e) { console.warn("bill reader:", e); if (/reader not available/.test(e.message)) throw e; return ""; }
+  } catch (e) { console.warn("bill reader:", e); if (/reader not available|could not start|took too long/.test(e.message)) throw e; return ""; }
 }
 
 // ---------------------------------------------------------------- fields from the text (copy of alpex.py detect_fields)
