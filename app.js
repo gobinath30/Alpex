@@ -368,11 +368,11 @@ async function openBill(b) {
     const neu = [];
     for (const f of files) { try { const p = await prepPhoto(f, b ? b.id : null); FORM.added.push(p); neu.push(p); $("#sheet")._dirty = true; } catch (e) { toast(e.message, 1); } }
     pics();
-    for (const p of neu) { if (b || (RD.amt && RD.date)) break; await readInto(p); }   // new bill: read the bill like the PC (only empty fields are filled)
+    for (const p of neu) { if (b || (RD.amt && RD.date) || FORM !== F || !$("#eRead")) break; await readInto(p); }   // stop when the form was closed meanwhile   // new bill: read the bill like the PC (only empty fields are filled)
   };
   const F = FORM;
   const readInto = async p => {
-    const st = (t, bad) => { $("#eRead").textContent = t; $("#eRead").className = bad ? "miss" : "hint"; $("#eRead").style.color = bad === 2 ? "#c26a00" : ""; };   // 2 = not sure (orange)
+    const st = (t, bad) => { if (!$("#eRead")) return; $("#eRead").textContent = t; $("#eRead").className = bad ? "miss" : "hint"; $("#eRead").style.color = bad === 2 ? "#c26a00" : ""; };   // 2 = not sure (orange)
     const my = ++RD.seq; st(`🔍 reading the bill… (a few seconds)`);
     let r; try { r = await readBill(p); } catch (e) { if (my === RD.seq && FORM === F) st(`⚠ ${e.message} – type the amount`, 1); return; }
     if (my !== RD.seq || FORM !== F || !$("#sheet").classList.contains("on")) return;   // form closed / another bill opened meanwhile
